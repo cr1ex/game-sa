@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+namespace game_sa
+{
+struct Vec3
+{
+    float x;
+    float y;
+    float z;
+};
+
+struct Vertex
+{
+    Vec3 position;
+    Vec3 normal;
+    Vec3 base_color;
+    float roughness;
+    float metallic;
+};
+
+struct Scene
+{
+    std::vector<Vertex> vertices;
+    std::vector<std::uint32_t> indices;
+};
+
+struct RenderSize
+{
+    std::uint32_t width;
+    std::uint32_t height;
+};
+
+struct alignas(16) FrameConstants
+{
+    std::array<float, 4> eye_and_near;
+    std::array<float, 4> right_and_inverse_aspect;
+    std::array<float, 4> up_and_projection_scale;
+    std::array<float, 4> forward;
+    std::array<float, 4> sun_direction_and_intensity;
+    std::array<float, 4> sun_color_and_daylight;
+};
+
+static_assert(sizeof(Vertex) == 44);
+static_assert(sizeof(FrameConstants) == 96);
+
+Scene make_calibration_scene();
+FrameConstants make_camera_frame(RenderSize size, double local_solar_hour);
+}

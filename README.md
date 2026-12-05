@@ -15,6 +15,7 @@ decompiled: libraries are imported where they can be found.
 
 The [graphics overhaul plan](docs/overhaul/README.md) contains the repository audit, rendering architecture,
 environment and physics design, and the original Slate Bay pilot assets.
+The [standalone pilot](modern/README.md) runs its fixed-step check and can render a Vulkan material preview.
 
 ## Getting started
 

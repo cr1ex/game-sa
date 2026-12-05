@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "render/scene.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <numbers>
+
+namespace game_sa
+{
+namespace
+{
+struct Material
+{
+    Vec3 color;
+    float roughness;
+    float metallic;
+};
+
+Vec3 add(Vec3 a, Vec3 b)
+{
+    return {a.x + b.x, a.y + b.y, a.z + b.z};
+}
+
+Vec3 multiply(Vec3 vector, float scale)
+{
+    return {vector.x * scale, vector.y * scale, vector.z * scale};
+}
+
+Vec3 cross(Vec3 a, Vec3 b)
+{
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+Vec3 normalize(Vec3 v)
+{
+    return multiply(v, 1.0f / std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z));
+}
+
+void quad(Scene& scene, const std::array<Vec3, 4>& points, Vec3 normal, Material material)
+{
+    const auto base = static_cast<std::uint32_t>(scene.vertices.size());
+    for (const Vec3 p : points)
+        scene.vertices.push_back({p, normal, material.color, material.roughness, material.metallic});
+    scene.indices.insert(scene.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+}
+
+void plinth(Scene& scene, float x, float z, Material material)
+{
+    const float l = x - 0.83f;
+    const float r = x + 0.83f;
+    const float b = z - 0.83f;
+    const float f = z + 0.83f;
+    constexpr float h = 0.26f;
+    quad(scene, {{{l,h,f}, {r,h,f}, {r,h,b}, {l,h,b}}}, {0,1,0}, material);
+    quad(scene, {{{l,0,f}, {r,0,f}, {r,h,f}, {l,h,f}}}, {0,0,1}, material);
+    quad(scene, {{{r,0,b}, {l,0,b}, {l,h,b}, {r,h,b}}}, {0,0,-1}, material);
+    quad(scene, {{{r,0,f}, {r,0,b}, {r,h,b}, {r,h,f}}}, {1,0,0}, material);
+    quad(scene, {{{l,0,b}, {l,0,f}, {l,h,f}, {l,h,b}}}, {-1,0,0}, material);
+}
+
+void sphere(Scene& scene, Vec3 center, float radius, Material material)
+{
+    constexpr auto pi = std::numbers::pi_v<float>;
+    constexpr std::uint32_t latitudes = 24;
+    constexpr std::uint32_t longitudes = 32;
+    const auto base = static_cast<std::uint32_t>(scene.vertices.size());
+
+    for (std::uint32_t row = 0; row <= latitudes; ++row)
+    {
+        const float polar = pi * row / latitudes;
+        for (std::uint32_t col = 0; col <= longitudes; ++col)
+        {
+            const float azimuth = 2 * pi * col / longitudes;
+            const Vec3 normal{
+                std::sin(polar) * std::cos(azimuth), std::cos(polar), std::sin(polar) * std::sin(azimuth)
+            };
+            scene.vertices.push_back({
+                add(center, multiply(normal, radius)), normal, material.color, material.roughness, material.metallic
+            });
+        }
+    }
+
+    for (std::uint32_t row = 0; row < latitudes; ++row)
+    {
+        for (std::uint32_t col = 0; col < longitudes; ++col)
+        {
+            const auto upper = base + row * (longitudes + 1) + col;
+            const auto lower = upper + longitudes + 1;
+            if (row != 0)
+                scene.indices.insert(scene.indices.end(), {upper, upper + 1, lower});
+            if (row + 1 != latitudes)
+                scene.indices.insert(scene.indices.end(), {lower, upper + 1, lower + 1});
+        }
+    }
+}
+
+std::array<float, 4> vector_and_scalar(Vec3 v, float scalar)
+{
+    return {v.x, v.y, v.z, scalar};
+}
+}
+
+Scene make_calibration_scene()
+{
+    Scene result;
+    quad(result, {{{-180,0,180}, {180,0,180}, {180,0,-180}, {-180,0,-180}}},
+        {0,1,0}, {{0.115f,0.146f,0.146f},0.86f,0.0f});
+
+    constexpr std::array<Material, 4> samples{{
+        {{0.18f,0.18f,0.18f},0.79f,0.0f},
+        {{0.07f,0.31f,0.35f},0.24f,0.0f},
+        {{0.90f,0.35f,0.18f},0.32f,1.0f},
+        {{0.67f,0.71f,0.75f},0.52f,1.0f},
+    }};
+
+    // The row runs across the view while preserving a small depth offset between stands.
+    for (std::size_t i = 0; i < samples.size(); ++i)
+    {
+        const float x = 1.98f * (static_cast<float>(i) - 1.5f);
+        const float z = -0.22f * x;
+        plinth(result, x, z, {{0.25f,0.25f,0.22f},0.86f,0.0f});
+        sphere(result, {x,0.94f,z}, 0.68f, samples[i]);
+    }
+    return result;
+}
+
+FrameConstants make_camera_frame(RenderSize size, double local_solar_hour)
+{
+    constexpr float pi = std::numbers::pi_v<float>;
+    constexpr Vec3 eye{3.4f, 3.8f, 10.1f};
+    const Vec3 forward = normalize({-eye.x, 0.74f - eye.y, -eye.z});
+    const Vec3 right = normalize(cross(forward, {0,1,0}));
+    const Vec3 up = cross(right, forward);
+
+    // One fixed autumn declination exercises the frame contract before astronomical ephemerides are added.
+    constexpr float latitude = 57.6f * pi / 180.f;
+    constexpr float declination = -14.f * pi / 180.f;
+    const float angle = static_cast<float>((local_solar_hour - 12) * pi / 12);
+    const Vec3 sun{
+        -std::cos(declination) * std::sin(angle),
+        std::sin(latitude)*std::sin(declination) + std::cos(latitude)*std::cos(declination)*std::cos(angle),
+        std::sin(latitude)*std::cos(declination)*std::cos(angle) - std::cos(latitude)*std::sin(declination)
+    };
+    float light = std::clamp(sun.y / 0.25f, 0.0f, 1.0f);
+    light = light * light * (3 - 2 * light);
+    const float daylight = std::clamp((sun.y + 0.12f) / 0.30f, 0.0f, 1.0f);
+    const Vec3 sunlight{1.0f, 0.55f + 0.34f * light, 0.28f + 0.50f * light};
+    return {
+        vector_and_scalar(eye, 0.1f),
+        vector_and_scalar(right, static_cast<float>(size.height) / static_cast<float>(size.width)),
+        vector_and_scalar(up, 1.0f / std::tan(32.0f * pi / 360.0f)),
+        vector_and_scalar(forward, 0),
+        vector_and_scalar(sun, 3.6f * light),
+        vector_and_scalar(sunlight, daylight),
+    };
+}
+}
