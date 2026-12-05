@@ -3,8 +3,8 @@
 This is the first standalone target for the [graphics overhaul](../docs/overhaul/README.md). It uses a 60 Hz simulation
 clock and loads either an original standalone scene pack or generated material calibration swatches. The optional
 Vulkan 1.3 backend renders into an RGBA16F target with reversed-Z depth, then writes a tone-mapped sRGB preview.
-Its HLSL shaders compile to SPIR-V at build time. The scene uses a directional sun, GGX material shading and a
-provisional ambient term.
+Its HLSL shaders compile to SPIR-V at build time. A spherical atmosphere attenuates and colors the direct sun in the
+GGX material pass. The ambient term and sky clear remain provisional.
 
 ## Build and run
 
@@ -50,6 +50,9 @@ On Linux with SDL built for X11, Xvfb and Python 3.8+, reconfigure with `-DGAME_
 `ctest --test-dir build/modern-window --output-on-failure` compares presented pixels to an offscreen capture and
 exercises 100 resizes, hiding, restoring and closing the window. Run with the Vulkan validation layer and
 synchronization validation enabled for GPU synchronization checks.
+
+The [pilot workflow](../.github/workflows/modern-pilot.yml) runs a separate headless build and the Linux Vulkan/X11
+regression suite. It uses a pinned Debian image and a checksum-verified DXC release for the Vulkan job.
 
 ## Pack and run the original scene
 
