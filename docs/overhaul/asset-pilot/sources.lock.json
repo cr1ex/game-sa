@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "materials": [
+    {
+      "id": "asphalt_012",
+      "title": "Asphalt 012",
+      "publisher": "ambientCG",
+      "license": "CC0-1.0",
+      "asset_page": "https://ambientcg.com/a/Asphalt012",
+      "license_page": "https://docs.ambientcg.com/license/",
+      "source": [
+        {
+          "file": "Asphalt012_1K-PNG.zip",
+          "url": "https://ambientcg.com/get?file=Asphalt012_1K-PNG.zip",
+          "sha256": "01ab792ae88ee7bb9710df916e2b09ae6067f0d8add4bc22b112b2625bd785ce"
+        }
+      ],
+      "maps": {
+        "color": "Asphalt012_1K-PNG_Color.png",
+        "normal": "Asphalt012_1K-PNG_NormalGL.png",
+        "roughness": "Asphalt012_1K-PNG_Roughness.png"
+      },
+      "scope": "Opaque road material, no source AO; measured Physical/UV scale remains an authoring task."
+    },
+    {
+      "id": "rock_face",
+      "title": "Rock Face",
+      "publisher": "Poly Haven",
+      "authors": [
+        "Greg Zaal (photography)",
+        "Dario Barresi (processing)"
+      ],
+      "license": "CC0-1.0",
+      "asset_page": "https://polyhaven.com/a/rock_face",
+      "license_page": "https://polyhaven.com/license",
+      "source": [
+        {
+          "file": "rock_face_diff_1k.png",
+          "sha256": "e8c0041058d30b72f791b619c011500a5f21cf6c36f0c7e8bbfb99088a95555f",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/rock_face/rock_face_diff_1k.png"
+        },
+        {
+          "file": "rock_face_nor_gl_1k.png",
+          "sha256": "969bafe93574768ba2efc9874c6d96ce8326f8e8908f2b1734eddeca14c8ef10",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/rock_face/rock_face_nor_gl_1k.png"
+        },
+        {
+          "file": "rock_face_rough_1k.png",
+          "sha256": "8166fea57c520baf39a1665b2b44e594400d96d2069b3062365566531048f352",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/rock_face/rock_face_rough_1k.png"
+        },
+        {
+          "file": "rock_face_ao_1k.png",
+          "sha256": "766dba9fa9265ca51a5231802c5a696e88d85169b12e950213eeec48ca3c5406",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/rock_face/rock_face_ao_1k.png"
+        }
+      ],
+      "maps": {
+        "color": "rock_face_diff_1k.png",
+        "normal": "rock_face_nor_gl_1k.png",
+        "roughness": "rock_face_rough_1k.png",
+        "ao": "rock_face_ao_1k.png"
+      },
+      "scope": "Neutral source tile spans 2.4 m; final palette/material look development remains separate."
+    }
+  ]
+}

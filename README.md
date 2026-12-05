@@ -11,6 +11,11 @@ is tracked in `asm/`, split by function, and rebuilds it byte for byte. Function
 translated to C++ in `src/`, and a linker script puts them in their place. Only the game's code and RenderWare get
 decompiled: libraries are imported where they can be found.
 
+## Independent graphics engine project
+
+The [graphics overhaul plan](docs/overhaul/README.md) contains the repository audit, rendering architecture,
+environment and physics design, and the original Slate Bay pilot assets.
+
 ## Getting started
 
 A matching build needs no game files: only this repository, a toolchain of 2002-2003 compilers and SDKs in `deps/`, and

@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "encoder": "ktx version: v4.4.2",
+  "materials": [
+    {
+      "id": "asphalt_012",
+      "source_license": "CC0-1.0",
+      "source_page": "https://ambientcg.com/a/Asphalt012",
+      "textures": [
+        {
+          "file": "asphalt_012.basecolor.ktx2",
+          "transfer": "srgb",
+          "sha256": "1fb4f84d960bcdc17a9d912e55aeb5bd775c45080665d7717fe5a0c8396afb47"
+        },
+        {
+          "file": "asphalt_012.normalgl.ktx2",
+          "transfer": "linear",
+          "sha256": "7e99796ef72d9bb25b242cd2c3f67678c31a6d0fe29240000fb12c107486ad3f"
+        },
+        {
+          "file": "asphalt_012.orm.ktx2",
+          "transfer": "linear",
+          "sha256": "aab5a450fc671635cfdac839f74a9a49f73d6cef031cf58530505d13b41e0511"
+        }
+      ],
+      "size": [
+        1024,
+        1024
+      ],
+      "mip_levels": 11,
+      "orm": [
+        "occlusion",
+        "roughness",
+        "metallic"
+      ]
+    },
+    {
+      "id": "rock_face",
+      "source_license": "CC0-1.0",
+      "source_page": "https://polyhaven.com/a/rock_face",
+      "textures": [
+        {
+          "file": "rock_face.basecolor.ktx2",
+          "transfer": "srgb",
+          "sha256": "769cb669173224a2a50fd58a014bffd8d57e11340fb2594f28c57f6826533134"
+        },
+        {
+          "file": "rock_face.normalgl.ktx2",
+          "transfer": "linear",
+          "sha256": "56714bbf1e9302027bdc410159cc0092213443c20a25bf9e18fe6e32e2d9adfa"
+        },
+        {
+          "file": "rock_face.orm.ktx2",
+          "transfer": "linear",
+          "sha256": "649c7c7ac3c3bfc952015da5bbbb62a936291b46e5657457eecca5c0abd97244"
+        }
+      ],
+      "size": [
+        1024,
+        1024
+      ],
+      "mip_levels": 11,
+      "orm": [
+        "occlusion",
+        "roughness",
+        "metallic"
+      ]
+    }
+  ]
+}

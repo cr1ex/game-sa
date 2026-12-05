@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "prop.tide_gauge_01",
+  "source": "build_tide_gauge.py",
+  "provenance": "Project-original procedural geometry",
+  "license": "LicenseRef-Project-Original",
+  "publication_status": "Local pilot; project licensing decision pending",
+  "coordinate_system": "meters; glTF +X east, +Y up, -Z north",
+  "lods": [
+    "tide_gauge_lod0.glb",
+    "tide_gauge_lod1.glb"
+  ],
+  "collision": {
+    "asset": "tide_gauge_collision.glb",
+    "shape": "Compound boxes"
+  }
+}
