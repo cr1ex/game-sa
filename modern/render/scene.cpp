@@ -104,6 +104,7 @@ std::array<float, 4> vector_and_scalar(Vec3 v, float scalar)
 Scene make_calibration_scene()
 {
     Scene result;
+    result.camera = {{3.4f, 3.8f, 10.1f}, {0, 0.74f, 0}, 32.f};
     quad(result, {{{-180,0,180}, {180,0,180}, {180,0,-180}, {-180,0,-180}}},
         {0,1,0}, {{0.115f,0.146f,0.146f},0.86f,0.0f});
 
@@ -125,11 +126,11 @@ Scene make_calibration_scene()
     return result;
 }
 
-FrameConstants make_camera_frame(RenderSize size, double local_solar_hour)
+FrameConstants make_camera_frame(const Camera& camera, RenderSize size, double local_solar_hour)
 {
     constexpr float pi = std::numbers::pi_v<float>;
-    constexpr Vec3 eye{3.4f, 3.8f, 10.1f};
-    const Vec3 forward = normalize({-eye.x, 0.74f - eye.y, -eye.z});
+    const Vec3 eye = camera.eye;
+    const Vec3 forward = normalize(add(camera.target, multiply(eye, -1)));
     const Vec3 right = normalize(cross(forward, {0,1,0}));
     const Vec3 up = cross(right, forward);
 
@@ -149,7 +150,7 @@ FrameConstants make_camera_frame(RenderSize size, double local_solar_hour)
     return {
         vector_and_scalar(eye, 0.1f),
         vector_and_scalar(right, static_cast<float>(size.height) / static_cast<float>(size.width)),
-        vector_and_scalar(up, 1.0f / std::tan(32.0f * pi / 360.0f)),
+        vector_and_scalar(up, 1.0f / std::tan(camera.vertical_fov_degrees * pi / 360.0f)),
         vector_and_scalar(forward, 0),
         vector_and_scalar(sun, 3.6f * light),
         vector_and_scalar(sunlight, daylight),

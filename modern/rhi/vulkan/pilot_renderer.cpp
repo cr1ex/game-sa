@@ -332,12 +332,13 @@ void PilotRenderer::create_pipeline(const std::filesystem::path& shader_director
     const std::array stages{vertex_stage, fragment_stage};
 
     const VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
-    const std::array<VkVertexInputAttributeDescription, 5> attributes{{
+    const std::array<VkVertexInputAttributeDescription, 6> attributes{{
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)},
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
         {2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, base_color)},
         {3, 0, VK_FORMAT_R32_SFLOAT, offsetof(Vertex, roughness)},
         {4, 0, VK_FORMAT_R32_SFLOAT, offsetof(Vertex, metallic)},
+        {5, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, emissive)},
     }};
     auto input = structure<VkPipelineVertexInputStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
     input.vertexBindingDescriptionCount = 1;

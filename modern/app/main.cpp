@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "assets/scene_pack.hpp"
 #include "core/fixed_step.hpp"
 #include "render/scene.hpp"
 #if defined(GAME_SA_WITH_VULKAN)
@@ -20,6 +21,7 @@ struct Options
     game_sa::RenderSize size{960, 540};
     unsigned hour = 12;
     unsigned fps = 60;
+    std::filesystem::path scene_pack;
     std::filesystem::path output;
     bool help = false;
 };
@@ -46,7 +48,8 @@ Options parse_options(int count, char** args)
             return result;
         }
 
-        if (flag != "--width" && flag != "--height" && flag != "--hour" && flag != "--fps" && flag != "--output")
+        if (flag != "--width" && flag != "--height" && flag != "--hour" && flag != "--fps" &&
+            flag != "--scene-pack" && flag != "--output")
             throw std::invalid_argument("Unknown option: " + std::string(flag));
         if (++i == count)
             throw std::invalid_argument("Missing value for " + std::string(flag));
@@ -63,8 +66,11 @@ Options parse_options(int count, char** args)
         else
         {
             if (value.empty())
-                throw std::invalid_argument("--output needs a file path");
-            result.output = args[i];
+                throw std::invalid_argument(std::string(flag) + " needs a file path");
+            if (flag == "--scene-pack")
+                result.scene_pack = args[i];
+            else
+                result.output = args[i];
         }
     }
     return result;
@@ -92,7 +98,7 @@ int main(int argc, char** argv)
         const auto options = parse_options(argc, argv);
         if (options.help)
         {
-            std::cout << "Usage: world_pilot [--fps 15..240] [--hour 0..23]\n"
+            std::cout << "Usage: world_pilot [--scene-pack path.gsa] [--fps 15..240] [--hour 0..23]\n"
                 "       [--output path.ppm --width 64..3840 --height 64..2160]\n"
                 "Without --output, run a one-second headless scene smoke check.\n";
             return 0;
@@ -103,12 +109,15 @@ int main(int argc, char** argv)
             throw std::invalid_argument("--output requires a build with GAME_SA_WITH_VULKAN=ON");
 #endif
         const auto ticks = simulate_one_second(options.fps);
-        const auto scene = game_sa::make_calibration_scene();
-        const auto frame = game_sa::make_camera_frame(options.size,
+        const auto scene = options.scene_pack.empty() ? game_sa::make_calibration_scene()
+                                                     : game_sa::load_scene_pack(options.scene_pack);
+        const auto frame = game_sa::make_camera_frame(scene.camera, options.size,
             options.hour + static_cast<double>(ticks) / (3600 * game_sa::FixedStep::ticks_per_second));
         std::cout << "World pilot: " << ticks << " fixed simulation ticks at " << options.fps
             << " display frames per second, " << scene.indices.size() / 3 << " triangles, sun elevation sine "
             << frame.sun_direction_and_intensity[1] << '\n';
+        if (!options.scene_pack.empty())
+            std::cout << "Scene pack: " << options.scene_pack.string() << '\n';
 
 #if defined(GAME_SA_WITH_VULKAN)
         if (!options.output.empty())

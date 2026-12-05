@@ -9,7 +9,7 @@ option(GAME_SA_WITH_VULKAN "Build the offscreen Vulkan rendering pilot" OFF)
 
 include(CTest)
 
-add_library(world_pilot_scene STATIC render/scene.cpp)
+add_library(world_pilot_scene STATIC assets/scene_pack.cpp render/scene.cpp)
 target_include_directories(world_pilot_scene PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(world_pilot_scene PUBLIC cxx_std_20)
 
@@ -51,6 +51,18 @@ if(BUILD_TESTING)
     set_target_properties(fixed_step_check PROPERTIES CXX_EXTENSIONS OFF)
     add_test(NAME modern_fixed_step COMMAND fixed_step_check)
     add_test(NAME modern_headless_boot COMMAND world_pilot --fps 30)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    set(pilot_model "${CMAKE_CURRENT_SOURCE_DIR}/../docs/overhaul/asset-pilot/tide-gauge/tide_gauge_lod0.glb")
+    if(Python3_Interpreter_FOUND AND EXISTS "${pilot_model}")
+        set(pack_test_args)
+        if(GAME_SA_WITH_VULKAN)
+            list(APPEND pack_test_args --vulkan)
+        endif()
+        add_test(NAME modern_scene_pack COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/scene_pack.py" --pilot $<TARGET_FILE:world_pilot>
+            --cooker "${CMAKE_CURRENT_SOURCE_DIR}/tools/cook_scene.py" --model "${pilot_model}" ${pack_test_args})
+        set_tests_properties(modern_scene_pack PROPERTIES TIMEOUT 45)
+    endif()
     if(GAME_SA_WITH_VULKAN)
         add_test(NAME modern_vulkan_frame COMMAND world_pilot --width 256 --height 144
             --output "${CMAKE_CURRENT_BINARY_DIR}/pilot-smoke.ppm")

@@ -21,12 +21,21 @@ struct Vertex
     Vec3 base_color;
     float roughness;
     float metallic;
+    Vec3 emissive{};
+};
+
+struct Camera
+{
+    Vec3 eye;
+    Vec3 target;
+    float vertical_fov_degrees;
 };
 
 struct Scene
 {
     std::vector<Vertex> vertices;
     std::vector<std::uint32_t> indices;
+    Camera camera{};
 };
 
 struct RenderSize
@@ -45,9 +54,9 @@ struct alignas(16) FrameConstants
     std::array<float, 4> sun_color_and_daylight;
 };
 
-static_assert(sizeof(Vertex) == 44);
+static_assert(sizeof(Vertex) == 56);
 static_assert(sizeof(FrameConstants) == 96);
 
 Scene make_calibration_scene();
-FrameConstants make_camera_frame(RenderSize size, double local_solar_hour);
+FrameConstants make_camera_frame(const Camera& camera, RenderSize size, double local_solar_hour);
 }

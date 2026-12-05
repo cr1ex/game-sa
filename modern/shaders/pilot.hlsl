@@ -18,6 +18,7 @@ struct VertexInput
     [[vk::location(2)]] float3 baseColor : COLOR0;
     [[vk::location(3)]] float roughness : TEXCOORD0;
     [[vk::location(4)]] float metallic : TEXCOORD1;
+    [[vk::location(5)]] float3 emissive : COLOR1;
 };
 
 struct Surface
@@ -28,6 +29,7 @@ struct Surface
     [[vk::location(2)]] float3 baseColor : COLOR0;
     [[vk::location(3)]] float roughness : TEXCOORD2;
     [[vk::location(4)]] float metallic : TEXCOORD3;
+    [[vk::location(5)]] float3 emissive : COLOR1;
 };
 
 Surface VSMain(VertexInput input)
@@ -46,6 +48,7 @@ Surface VSMain(VertexInput input)
     output.baseColor = input.baseColor;
     output.roughness = input.roughness;
     output.metallic = input.metallic;
+    output.emissive = input.emissive;
     return output;
 }
 
@@ -82,5 +85,5 @@ float4 PSMain(Surface surface) : SV_Target0
         surface.baseColor * (1 - surface.metallic) * lerp(0.22, 0.75, saturate(n.y))
         + f0 * lerp(0.08, 0.48, saturate(reflect(-v, n).y))
     );
-    return float4(direct + ambient, 1);
+    return float4(direct + ambient + surface.emissive, 1);
 }
