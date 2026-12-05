@@ -1,0 +1,216 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Verify Vulkan presentation and swapchain retirement on an isolated X11 server."""
+
+import argparse
+import ctypes as c
+import os
+from pathlib import Path
+import re
+import select
+import subprocess
+import sys
+import tempfile
+import time
+
+
+class ClientMessage(c.Structure):
+    _fields_ = [
+        ("type", c.c_int), ("serial", c.c_ulong), ("send_event", c.c_int),
+        ("display", c.c_void_p), ("window", c.c_ulong), ("message_type", c.c_ulong),
+        ("format", c.c_int), ("data", c.c_long * 5),
+    ]
+
+
+class Event(c.Union):
+    _fields_ = [("client", ClientMessage), ("pad", c.c_long * 24)]
+
+
+class X11:
+    def __init__(self):
+        x11 = c.CDLL("libX11.so.6")
+
+        def bind(name, result, *arguments):
+            function = getattr(x11, name)
+            function.restype = result
+            function.argtypes = arguments
+            return function
+
+        display, window, integer = c.c_void_p, c.c_ulong, c.c_int
+        window_out = c.POINTER(window)
+        self.open = bind("XOpenDisplay", display, c.c_char_p)
+        self.close = bind("XCloseDisplay", integer, display)
+        self.root = bind("XDefaultRootWindow", window, display)
+        self.query_tree = bind("XQueryTree", integer, display, window, window_out, window_out,
+                               c.POINTER(window_out), c.POINTER(c.c_uint))
+        self.fetch_name = bind("XFetchName", integer, display, window, c.POINTER(c.c_char_p))
+        self.free = bind("XFree", integer, c.c_void_p)
+        self.resize = bind("XResizeWindow", integer, display, window, c.c_uint, c.c_uint)
+        self.hide = bind("XUnmapWindow", integer, display, window)
+        self.show = bind("XMapWindow", integer, display, window)
+        self.sync = bind("XSync", integer, display, integer)
+        self.atom = bind("XInternAtom", c.c_ulong, display, c.c_char_p, integer)
+        self.send = bind("XSendEvent", integer, display, window, integer, c.c_long, c.POINTER(Event))
+        self.get_image = bind("XGetImage", c.c_void_p, display, window, integer, integer,
+                              c.c_uint, c.c_uint, c.c_ulong, integer)
+        self.pixel = bind("XGetPixel", c.c_ulong, c.c_void_p, integer, integer)
+        self.destroy_image = bind("XDestroyImage", integer, c.c_void_p)
+
+    def find_pilot(self, display):
+        root, parent, count = c.c_ulong(), c.c_ulong(), c.c_uint()
+        children = c.POINTER(c.c_ulong)()
+        if not self.query_tree(display, self.root(display), c.byref(root), c.byref(parent),
+                               c.byref(children), c.byref(count)):
+            return None
+        try:
+            for window in children[:count.value]:
+                name = c.c_char_p()
+                if self.fetch_name(display, window, c.byref(name)):
+                    try:
+                        if name.value == b"game-sa world pilot":
+                            return window
+                    finally:
+                        self.free(name)
+        finally:
+            self.free(children)
+
+    def close_pilot(self, display, window):
+        wm_protocols = self.atom(display, b"WM_PROTOCOLS", 0)
+        delete = self.atom(display, b"WM_DELETE_WINDOW", 0)
+        message = Event()
+        message.client = ClientMessage(33, 0, 1, display, window, wm_protocols, 32, (c.c_long * 5)(delete))
+        if not self.send(display, window, 0, 0, c.byref(message)):
+            raise RuntimeError("Could not send WM_DELETE_WINDOW")
+        self.sync(display, 0)
+
+
+PRESENTED = re.compile(r"Presented swapchain (\d+) for drawable (\d+) x (\d+)")
+
+
+def await_result(get, detail, app, log):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and app.poll() is None:
+        found = get()
+        if found is not None:
+            return found
+        time.sleep(0.03)
+    raise RuntimeError(f"{detail}. Pilot exit status {app.poll()}\n{log.read_text()}")
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
+
+
+def compare_window(x11, display, window, preview, width, height):
+    header = f"P6\n{width} {height}\n255\n".encode()
+    data = preview.read_bytes()
+    if not data.startswith(header) or len(data) != len(header) + 3 * width * height:
+        raise RuntimeError("Unexpected capture dimensions")
+    image = x11.get_image(display, window, 0, 0, width, height, c.c_ulong(-1), 2)
+    if not image:
+        return None
+    colors, total_difference, channels = set(), 0, 0
+    try:
+        for y in range(3, height, 7):
+            for x in range(3, width, 7):
+                texel = x11.pixel(image, x, y)
+                rgb = tuple((texel >> shift) & 255 for shift in (16, 8, 0))
+                colors.add(rgb)
+                offset = len(header) + 3 * (y * width + x)
+                total_difference += sum(abs(a - b) for a, b in zip(rgb, data[offset:offset + 3]))
+                channels += 3
+    finally:
+        x11.destroy_image(image)
+    difference = total_difference / channels
+    return difference if len(colors) >= 8 and difference <= 1.5 else None
+
+
+def exercise(args, workspace, display_name, x11, display):
+    env = dict(os.environ, DISPLAY=display_name, SDL_VIDEODRIVER="x11")
+    pack = workspace / "tide-gauge.gsa"
+    preview = workspace / "reference.ppm"
+    subprocess.run([sys.executable, args.cooker, args.model, pack], cwd=workspace, check=True, timeout=10)
+    command = [args.pilot, "--scene-pack", pack, "--width", "480", "--height", "270"]
+    subprocess.run([*command, "--output", preview], cwd=workspace, env=env, check=True, timeout=15)
+    log = workspace / "presentation.log"
+    with log.open("wb") as stream:
+        app = subprocess.Popen([*command, "--window"], cwd=workspace, env=env, stdout=stream, stderr=subprocess.STDOUT)
+
+    def latest_drawable():
+        draws = PRESENTED.findall(log.read_text())
+        return tuple(map(int, draws[-1])) if draws else None
+
+    def expect_drawable(width, height, previous=0):
+        def checked():
+            draw = latest_drawable()
+            return draw[0] if draw and draw[0] > previous and draw[1:] == (width, height) else None
+        return await_result(checked, f"No swapchain output for {width} x {height}", app, log)
+
+    try:
+        generation = expect_drawable(480, 270)
+        window = await_result(lambda: x11.find_pilot(display), "SDL window did not appear", app, log)
+        x11.sync(display, 0)
+        difference = await_result(lambda: compare_window(x11, display, window, preview, 480, 270),
+                                  "Presented pixels disagree with the offscreen capture", app, log)
+        print(f"GPU presentation agrees with offscreen capture, mean error {difference:.4f}/255")
+        for i in range(100):
+            width, height = (440, 265) if i % 2 == 0 else (510, 280)
+            x11.resize(display, window, width, height)
+            x11.sync(display, 0)
+            generation = expect_drawable(width, height, generation)
+
+        x11.hide(display, window)
+        x11.sync(display, 0)
+        x11.resize(display, window, 490, 300)
+        x11.sync(display, 0)
+        time.sleep(0.2)
+        if latest_drawable()[0] != generation:
+            raise RuntimeError("Swapchain presented while the window was hidden")
+        x11.show(display, window)
+        x11.sync(display, 0)
+        expect_drawable(490, 300, generation)
+
+        x11.close_pilot(display, window)
+        status = app.wait(timeout=10)
+        output = log.read_text()
+        if status != 0 or re.search(r"validation error|VUID-|SYNC-HAZARD|ERROR / SPEC", output, re.I):
+            raise RuntimeError(f"Vulkan presentation failed (exit {status})\n{output}")
+        print("100 resizes, hide, restore and clean window close passed")
+    finally:
+        stop(app)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for argument in ("xvfb", "pilot", "cooker", "model"):
+        parser.add_argument(f"--{argument}", required=True, type=lambda s: Path(s).resolve())
+    args = parser.parse_args()
+    x11 = X11()
+    with tempfile.TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        with subprocess.Popen([args.xvfb, "-displayfd", "1", "-nolisten", "tcp", "-screen", "0", "800x600x24"],
+                              cwd=workspace, stdout=subprocess.PIPE) as server:
+            try:
+                ready, _, _ = select.select([server.stdout], [], [], 5)
+                number = server.stdout.readline().strip() if ready else b""
+                if not number.isdigit():
+                    raise RuntimeError("Xvfb did not provide a display number")
+                display_name = b":" + number
+                display = x11.open(display_name)
+                if not display:
+                    raise RuntimeError("Cannot connect to Xvfb")
+                try:
+                    exercise(args, workspace, display_name.decode(), x11, display)
+                finally:
+                    x11.close(display)
+            finally:
+                stop(server)
+
+
+if __name__ == "__main__":
+    main()

@@ -33,6 +33,24 @@ For a multi-configuration generator, select `--config Release` when building and
 executable is normally under `Release/`. The sample renders a single offscreen frame, with `--fps` controlling the
 simulated frame schedule for the fixed timestep check.
 
+## Present in a desktop window
+
+Install an SDL 3.2 development package and configure an optional window build. The window uses the same scene and
+lighting pass as the capture, then tone maps the linear HDR frame on the GPU and presents in SDR sRGB. The window
+uses the real elapsed time for the 60 Hz simulation. Close it with Escape or the window manager.
+
+```sh
+cmake -S modern -B build/modern-window -DCMAKE_BUILD_TYPE=Release \
+  -DGAME_SA_WITH_VULKAN=ON -DGAME_SA_WITH_VULKAN_WINDOW=ON
+cmake --build build/modern-window
+build/modern-window/world_pilot --window --scene-pack build/tide-gauge.gsa
+```
+
+On Linux with SDL built for X11, Xvfb and Python 3.8+, reconfigure with `-DGAME_SA_TEST_VULKAN_X11=ON`.
+`ctest --test-dir build/modern-window --output-on-failure` compares presented pixels to an offscreen capture and
+exercises 100 resizes, hiding, restoring and closing the window. Run with the Vulkan validation layer and
+synchronization validation enabled for GPU synchronization checks.
+
 ## Pack and run the original scene
 
 Python 3.8 or newer is required for the cooker and its CTest integration. From the repository root, build a scene pack

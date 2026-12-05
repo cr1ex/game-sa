@@ -5,6 +5,9 @@
 #if defined(GAME_SA_WITH_VULKAN)
 #include "rhi/vulkan/pilot_renderer.hpp"
 #endif
+#if defined(GAME_SA_WITH_VULKAN_WINDOW)
+#include "platform/sdl/pilot_window.hpp"
+#endif
 
 #include <charconv>
 #include <chrono>
@@ -23,6 +26,7 @@ struct Options
     unsigned fps = 60;
     std::filesystem::path scene_pack;
     std::filesystem::path output;
+    bool window = false;
     bool help = false;
 };
 
@@ -46,6 +50,11 @@ Options parse_options(int count, char** args)
         {
             result.help = true;
             return result;
+        }
+        if (flag == "--window")
+        {
+            result.window = true;
+            continue;
         }
 
         if (flag != "--width" && flag != "--height" && flag != "--hour" && flag != "--fps" &&
@@ -99,18 +108,31 @@ int main(int argc, char** argv)
         if (options.help)
         {
             std::cout << "Usage: world_pilot [--scene-pack path.gsa] [--fps 15..240] [--hour 0..23]\n"
-                "       [--output path.ppm --width 64..3840 --height 64..2160]\n"
-                "Without --output, run a one-second headless scene smoke check.\n";
+                "       [--window | --output path.ppm] [--width 64..3840 --height 64..2160]\n"
+                "Without --window or --output, run a one-second headless scene smoke check.\n";
             return 0;
         }
+        if (options.window && !options.output.empty())
+            throw std::invalid_argument("Choose either --window or --output");
 
 #if !defined(GAME_SA_WITH_VULKAN)
         if (!options.output.empty())
             throw std::invalid_argument("--output requires a build with GAME_SA_WITH_VULKAN=ON");
 #endif
-        const auto ticks = simulate_one_second(options.fps);
+#if !defined(GAME_SA_WITH_VULKAN_WINDOW)
+        if (options.window)
+            throw std::invalid_argument("--window requires a build with GAME_SA_WITH_VULKAN_WINDOW=ON");
+#endif
         const auto scene = options.scene_pack.empty() ? game_sa::make_calibration_scene()
                                                      : game_sa::load_scene_pack(options.scene_pack);
+#if defined(GAME_SA_WITH_VULKAN_WINDOW)
+        if (options.window)
+        {
+            game_sa::run_pilot_window(scene, options.size, options.hour, GAME_SA_SHADER_DIRECTORY);
+            return 0;
+        }
+#endif
+        const auto ticks = simulate_one_second(options.fps);
         const auto frame = game_sa::make_camera_frame(scene.camera, options.size,
             options.hour + static_cast<double>(ticks) / (3600 * game_sa::FixedStep::ticks_per_second));
         std::cout << "World pilot: " << ticks << " fixed simulation ticks at " << options.fps
