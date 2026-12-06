@@ -34,12 +34,23 @@ if(GAME_SA_WITH_VULKAN)
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_directory}"
             COMMAND "${GAME_SA_DXC}" -spirv -fspv-target-env=vulkan1.3 -T "${profile}" -E "${entry}"
                     -Fo "${shader_directory}/${output}" "${shader_source}"
-            DEPENDS "${shader_source}"
+            DEPENDS "${shader_source}" ${ARGN}
             VERBATIM)
     endfunction()
-    compile_pilot_shader(pilot.hlsl pilot.vert.spv vs_6_0 VSMain)
-    compile_pilot_shader(pilot.hlsl pilot.frag.spv ps_6_0 PSMain)
-    set(pilot_shaders "${shader_directory}/pilot.vert.spv" "${shader_directory}/pilot.frag.spv")
+    set(atmosphere_includes "${CMAKE_CURRENT_SOURCE_DIR}/shaders/frame.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/atmosphere.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/environment/atmosphere_constants.h")
+    compile_pilot_shader(pilot.hlsl pilot.vert.spv vs_6_0 VSMain ${atmosphere_includes})
+    compile_pilot_shader(pilot.hlsl pilot.frag.spv ps_6_0 PSMain ${atmosphere_includes})
+    compile_pilot_shader(sky.hlsl sky.vert.spv vs_6_0 VSMain ${atmosphere_includes})
+    compile_pilot_shader(sky.hlsl sky-view.frag.spv ps_6_0 PSSkyView ${atmosphere_includes})
+    compile_pilot_shader(sky.hlsl sky-irradiance.frag.spv ps_6_0 PSIrradiance ${atmosphere_includes})
+    compile_pilot_shader(sky.hlsl sky-background.frag.spv ps_6_0 PSBackground ${atmosphere_includes})
+    compile_pilot_shader(sky.hlsl sky-multiple.frag.spv ps_6_0 PSMultipleScatter ${atmosphere_includes})
+    set(pilot_shaders "${shader_directory}/pilot.vert.spv" "${shader_directory}/pilot.frag.spv"
+        "${shader_directory}/sky.vert.spv" "${shader_directory}/sky-view.frag.spv"
+        "${shader_directory}/sky-irradiance.frag.spv" "${shader_directory}/sky-background.frag.spv"
+        "${shader_directory}/sky-multiple.frag.spv")
     if(GAME_SA_WITH_VULKAN_WINDOW)
         find_package(SDL3 3.2 CONFIG REQUIRED)
         compile_pilot_shader(tonemap.hlsl tonemap.vert.spv vs_6_0 VSMain)
@@ -52,7 +63,8 @@ if(GAME_SA_WITH_VULKAN)
     add_custom_target(world_pilot_shaders DEPENDS ${pilot_shaders})
 
     add_dependencies(world_pilot world_pilot_shaders)
-    target_sources(world_pilot PRIVATE rhi/vulkan/pilot_renderer.cpp)
+    target_sources(world_pilot PRIVATE rhi/vulkan/atmosphere_pass.cpp
+        rhi/vulkan/pilot_renderer.cpp rhi/vulkan/resources.cpp)
     target_link_libraries(world_pilot PRIVATE Vulkan::Vulkan)
     target_compile_definitions(world_pilot PRIVATE
         GAME_SA_WITH_VULKAN=1 GAME_SA_SHADER_DIRECTORY="${shader_directory}")
@@ -89,6 +101,11 @@ if(BUILD_TESTING)
         add_test(NAME modern_vulkan_frame COMMAND world_pilot --width 256 --height 144
             --output "${CMAKE_CURRENT_BINARY_DIR}/pilot-smoke.ppm")
         set_tests_properties(modern_vulkan_frame PROPERTIES TIMEOUT 45)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME modern_vulkan_atmosphere COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan_atmosphere.py" --pilot $<TARGET_FILE:world_pilot>)
+            set_tests_properties(modern_vulkan_atmosphere PROPERTIES TIMEOUT 60)
+        endif()
     endif()
     if(GAME_SA_TEST_VULKAN_X11)
         if(NOT GAME_SA_WITH_VULKAN_WINDOW OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_CROSSCOMPILING)

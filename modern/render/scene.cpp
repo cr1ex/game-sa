@@ -2,7 +2,6 @@
 #include "render/scene.hpp"
 #include "environment/atmosphere.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <numbers>
@@ -138,13 +137,12 @@ FrameConstants make_camera_frame(const Camera& camera, RenderSize size, double l
     // One fixed autumn declination exercises the frame contract before astronomical ephemerides are added.
     constexpr float latitude = 57.6f * pi / 180.f;
     constexpr float declination = -14.f * pi / 180.f;
-    const float angle = static_cast<float>((local_solar_hour - 12) * pi / 12);
+    const float angle = static_cast<float>(std::remainder(local_solar_hour - 12, 24.0) * std::numbers::pi / 12);
     const Vec3 sun{
         -std::cos(declination) * std::sin(angle),
         std::sin(latitude)*std::sin(declination) + std::cos(latitude)*std::cos(declination)*std::cos(angle),
         std::sin(latitude)*std::cos(declination)*std::cos(angle) - std::cos(latitude)*std::sin(declination)
     };
-    const float daylight = std::clamp((sun.y + 0.12f) / 0.30f, 0.0f, 1.0f);
     const auto transmission = solar_transmittance(eye.y, sun.y);
     const Vec3 sunlight{static_cast<float>(transmission[0]), static_cast<float>(transmission[1]),
         static_cast<float>(transmission[2])};
@@ -154,7 +152,7 @@ FrameConstants make_camera_frame(const Camera& camera, RenderSize size, double l
         vector_and_scalar(up, 1.0f / std::tan(camera.vertical_fov_degrees * pi / 360.0f)),
         vector_and_scalar(forward, 0),
         vector_and_scalar(sun, 3.6f),
-        vector_and_scalar(sunlight, daylight),
+        vector_and_scalar(sunlight, 0),
     };
 }
 }

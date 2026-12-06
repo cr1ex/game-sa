@@ -14,14 +14,19 @@ AtmosphericRgb atmospheric_transmittance(double height_m, double up_cosine);
 class TransmittanceLut
 {
 public:
-    TransmittanceLut();
-    AtmosphericRgb sample(double height_m, double up_cosine) const;
-
-private:
     static constexpr std::size_t columns = 256;
     static constexpr std::size_t rows = 64;
-    std::array<std::array<std::array<float, 3>, columns>, rows> values_{};
+    using Texels = std::array<std::array<std::array<float, 3>, columns>, rows>;
+
+    TransmittanceLut();
+    AtmosphericRgb sample(double height_m, double up_cosine) const;
+    const Texels& texels() const { return values_; }
+
+private:
+    Texels values_{};
 };
+
+const TransmittanceLut& clear_atmosphere_lut();
 
 // Direct sunlight averaged over the finite solar disc, including any part below the spherical horizon.
 AtmosphericRgb solar_transmittance(double height_m, double sun_up_cosine);

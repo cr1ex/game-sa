@@ -22,7 +22,8 @@ namespace
 struct Options
 {
     game_sa::RenderSize size{960, 540};
-    unsigned hour = 12;
+    double hour = 12;
+    unsigned time_scale = 1;
     unsigned fps = 60;
     std::filesystem::path scene_pack;
     std::filesystem::path output;
@@ -38,6 +39,15 @@ unsigned number(std::string_view text, unsigned min, unsigned max, std::string_v
         throw std::invalid_argument(std::string(flag) + " must be an integer in [" +
             std::to_string(min) + ", " + std::to_string(max) + "]");
     return value;
+}
+
+double decimal_hour(std::string_view text)
+{
+    double hour = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), hour);
+    if (error != std::errc{} || end != text.data() + text.size() || !(hour >= 0 && hour < 24))
+        throw std::invalid_argument("--hour must be a decimal solar hour in [0, 24)");
+    return hour;
 }
 
 Options parse_options(int count, char** args)
@@ -57,7 +67,7 @@ Options parse_options(int count, char** args)
             continue;
         }
 
-        if (flag != "--width" && flag != "--height" && flag != "--hour" && flag != "--fps" &&
+        if (flag != "--width" && flag != "--height" && flag != "--hour" && flag != "--time-scale" && flag != "--fps" &&
             flag != "--scene-pack" && flag != "--output")
             throw std::invalid_argument("Unknown option: " + std::string(flag));
         if (++i == count)
@@ -69,7 +79,9 @@ Options parse_options(int count, char** args)
         else if (flag == "--height")
             result.size.height = number(value, 64, 2160, flag);
         else if (flag == "--hour")
-            result.hour = number(value, 0, 23, flag);
+            result.hour = decimal_hour(value);
+        else if (flag == "--time-scale")
+            result.time_scale = number(value, 0, 3600, flag);
         else if (flag == "--fps")
             result.fps = number(value, 15, 240, flag);
         else
@@ -107,8 +119,9 @@ int main(int argc, char** argv)
         const auto options = parse_options(argc, argv);
         if (options.help)
         {
-            std::cout << "Usage: world_pilot [--scene-pack path.gsa] [--fps 15..240] [--hour 0..23]\n"
+            std::cout << "Usage: world_pilot [--scene-pack path.gsa] [--fps 15..240] [--hour H] [--time-scale 0..3600]\n"
                 "       [--window | --output path.ppm] [--width 64..3840 --height 64..2160]\n"
+                "H is a decimal solar hour from 0 up to 24. Time scale 0 freezes the sun.\n"
                 "Without --window or --output, run a one-second headless scene smoke check.\n";
             return 0;
         }
@@ -128,13 +141,13 @@ int main(int argc, char** argv)
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
         if (options.window)
         {
-            game_sa::run_pilot_window(scene, options.size, options.hour, GAME_SA_SHADER_DIRECTORY);
+            game_sa::run_pilot_window(scene, options.size, options.hour, options.time_scale, GAME_SA_SHADER_DIRECTORY);
             return 0;
         }
 #endif
         const auto ticks = simulate_one_second(options.fps);
         const auto frame = game_sa::make_camera_frame(scene.camera, options.size,
-            options.hour + static_cast<double>(ticks) / (3600 * game_sa::FixedStep::ticks_per_second));
+            options.hour + static_cast<double>(ticks) * options.time_scale / (3600 * game_sa::FixedStep::ticks_per_second));
         std::cout << "World pilot: " << ticks << " fixed simulation ticks at " << options.fps
             << " display frames per second, " << scene.indices.size() / 3 << " triangles, sun elevation sine "
             << frame.sun_direction_and_intensity[1] << '\n';

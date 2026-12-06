@@ -39,7 +39,7 @@ public:
 };
 }
 
-void run_pilot_window(const Scene& scene, RenderSize size, unsigned initial_hour,
+void run_pilot_window(const Scene& scene, RenderSize size, double initial_hour, unsigned time_scale,
     const std::filesystem::path& shader_directory)
 {
     const VideoSession video;
@@ -93,7 +93,7 @@ void run_pilot_window(const Scene& scene, RenderSize size, unsigned initial_hour
 
         const auto step = simulation.advance(elapsed);
         ticks += step.ticks;
-        const auto hour = initial_hour + (static_cast<double>(ticks) + step.interpolation) /
+        const auto hour = initial_hour + (static_cast<double>(ticks) + step.interpolation) * time_scale /
             (3600 * FixedStep::ticks_per_second);
         if (renderer.draw(scene.camera, {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)}, hour))
         {

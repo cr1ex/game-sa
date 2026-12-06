@@ -2,6 +2,7 @@
 #include "rhi/vulkan/swapchain.hpp"
 
 #include "rhi/vulkan/common.hpp"
+#include "rhi/vulkan/resources.hpp"
 
 #include <algorithm>
 #include <array>
@@ -187,56 +188,7 @@ void Swapchain::create_tonemap_pipeline()
 {
     vkDestroyPipeline(device_, pipeline_, nullptr);
     pipeline_ = VK_NULL_HANDLE;
-
-    auto vertex = structure<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
-    vertex.stage = VK_SHADER_STAGE_VERTEX_BIT;
-    vertex.module = vertex_shader_;
-    vertex.pName = "VSMain";
-    auto fragment = vertex;
-    fragment.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    fragment.module = fragment_shader_;
-    fragment.pName = "PSMain";
-    const std::array stages{vertex, fragment};
-
-    const auto input = structure<VkPipelineVertexInputStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
-    auto assembly = structure<VkPipelineInputAssemblyStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
-    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    auto view = structure<VkPipelineViewportStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO);
-    view.viewportCount = 1;
-    view.scissorCount = 1;
-    constexpr std::array dynamic_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    auto dynamic = structure<VkPipelineDynamicStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO);
-    dynamic.dynamicStateCount = static_cast<std::uint32_t>(dynamic_states.size());
-    dynamic.pDynamicStates = dynamic_states.data();
-    auto raster = structure<VkPipelineRasterizationStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO);
-    raster.polygonMode = VK_POLYGON_MODE_FILL;
-    raster.lineWidth = 1;
-    auto samples = structure<VkPipelineMultisampleStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
-    samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    VkPipelineColorBlendAttachmentState output{};
-    output.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-        VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    auto blend = structure<VkPipelineColorBlendStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
-    blend.attachmentCount = 1;
-    blend.pAttachments = &output;
-
-    auto rendering = structure<VkPipelineRenderingCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO);
-    rendering.colorAttachmentCount = 1;
-    rendering.pColorAttachmentFormats = &format_;
-    auto pipeline = structure<VkGraphicsPipelineCreateInfo>(VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO);
-    pipeline.pNext = &rendering;
-    pipeline.stageCount = static_cast<std::uint32_t>(stages.size());
-    pipeline.pStages = stages.data();
-    pipeline.pVertexInputState = &input;
-    pipeline.pInputAssemblyState = &assembly;
-    pipeline.pViewportState = &view;
-    pipeline.pDynamicState = &dynamic;
-    pipeline.pRasterizationState = &raster;
-    pipeline.pMultisampleState = &samples;
-    pipeline.pColorBlendState = &blend;
-    pipeline.layout = pipeline_layout_;
-    check(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipeline, nullptr, &pipeline_),
-        "vkCreateGraphicsPipelines (present)");
+    pipeline_ = create_fullscreen_pipeline(device_, vertex_shader_, fragment_shader_, "PSMain", pipeline_layout_, format_);
     pipeline_format_ = format_;
 }
 

@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Verify the HDR sky, projected sunlight and diffuse sky on an independent scene."""
+
+import argparse
+import math
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tempfile
+import zlib
+
+
+WIDTH, HEIGHT, FOV = 480, 270, 44
+
+
+def write_fixture(path, height, vertices, indices):
+    camera = struct.pack("<7f", 0, height, 0, 0, height, 1, FOV)
+    geometry = b"".join(struct.pack("<14f", *vertex) for vertex in vertices)
+    payload = camera + geometry + struct.pack(f"<{len(indices)}I", *indices)
+    header = struct.pack("<8sIIIIQII", b"GSASCENE", 1, len(vertices), len(indices), 56, len(payload),
+                         zlib.crc32(payload), 0)
+    path.write_bytes(header + payload)
+
+
+def render(pilot, scene, hour):
+    output = scene.with_name(f"{scene.stem}-{hour}.ppm")
+    result = subprocess.run([pilot, "--scene-pack", scene, "--width", str(WIDTH),
+                             "--height", str(HEIGHT), "--hour", hour, "--time-scale", "0", "--output", output],
+                            cwd=scene.parent, capture_output=True, text=True, timeout=15)
+    log = result.stdout + result.stderr
+    if result.returncode or re.search(r"validation error|VUID-|SYNC-HAZARD|ERROR / SPEC", log, re.I):
+        raise RuntimeError(log)
+    header = f"P6\n{WIDTH} {HEIGHT}\n255\n".encode()
+    image = output.read_bytes()
+    if not image.startswith(header) or len(image) != len(header) + 3 * WIDTH * HEIGHT:
+        raise RuntimeError(f"Malformed Vulkan capture at {hour}")
+    return image[len(header):]
+
+
+def pixel(image, x, y):
+    offset = 3 * (y * WIDTH + x)
+    return tuple(image[offset:offset + 3])
+
+
+def verify(day, dusk, night):
+    # The 57.6° N pilot has a solar elevation of 18.4° at local noon.
+    sun_y = round(0.5 * HEIGHT * (1 - math.tan(math.radians(18.4)) / math.tan(math.radians(FOV / 2))))
+    disk = {(x, y) for y in range(HEIGHT // 2) for x in range(WIDTH)
+            if min(pixel(day, x, y)) >= 247}
+    if not 3 <= len(disk) <= 35 or any(abs(x - WIDTH / 2) > 5 or abs(y - sun_y) > 5 for x, y in disk):
+        raise RuntimeError(f"Sun disc has unexpected coverage or position at noon (area {len(disk)})")
+
+    day_sky = pixel(day, WIDTH // 3, HEIGHT // 7)
+    dusk_sky = pixel(dusk, WIDTH // 3, HEIGHT // 7)
+    night_sky = pixel(night, WIDTH // 3, HEIGHT // 7)
+    if not (day_sky[2] > day_sky[0] and sum(day_sky) > sum(dusk_sky) > 4 * sum(night_sky) > 0):
+        raise RuntimeError(f"Sky did not scatter or darken as expected: {day_sky}, {dusk_sky}, {night_sky}")
+
+    day_panel, dusk_panel, night_panel = (pixel(image, WIDTH // 2, HEIGHT * 4 // 5)
+                                          for image in (day, dusk, night))
+    # At 16.65 h the direct sun is occluded. The panel still receives the diffuse sky.
+    if not sum(day_panel) > sum(dusk_panel) >= sum(night_panel) + 6:
+        raise RuntimeError(f"Diffuse sky did not light the twilight panel: {day_panel}, {dusk_panel}, {night_panel}")
+    print(f"Solar disc covers {len(disk)} pixels. Diffuse twilight panel {dusk_panel}, night {night_panel}.")
+
+
+def verify_aerial_perspective(pilot, workspace):
+    # Identical red emissive panels at 20 m and 8 km. Both centers are on the horizontal camera plane.
+    vertices = []
+    for sign, distance in ((-1, 20), (1, 8_000)):
+        middle = 0.3 * sign * distance
+        half_width = 0.03 * distance
+        half_height = 0.004 * distance
+        for x, y in ((-half_width, -half_height), (half_width, -half_height),
+                     (half_width, half_height), (-half_width, half_height)):
+            vertices.append((middle + x, 40 + y, distance, 0, 0, -1, 0, 0, 0, 1, 0, 0.6, 0, 0))
+    scene = workspace / "aerial.gsa"
+    write_fixture(scene, 40, vertices, (0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6))
+    horizontal_offset = round(0.3 * HEIGHT / (2 * math.tan(math.radians(FOV / 2))))
+    day, night = (render(pilot, scene, hour) for hour in ("12", "0"))
+    near_x, far_x = WIDTH // 2 + horizontal_offset, WIDTH // 2 - horizontal_offset
+    near_day, far_day = pixel(day, near_x, HEIGHT // 2), pixel(day, far_x, HEIGHT // 2)
+    near_night, far_night = pixel(night, near_x, HEIGHT // 2), pixel(night, far_x, HEIGHT // 2)
+    if not (near_night[0] >= 100 and far_night[0] <= near_night[0] - 3 and far_day[2] >= near_day[2] + 8):
+        raise RuntimeError(f"Aerial perspective: near/far day {near_day}/{far_day}, night {near_night}/{far_night}")
+    print(f"Aerial perspective: blue rises {near_day[2]} to {far_day[2]} by day, "
+          f"emissive red falls {near_night[0]} to {far_night[0]} at night.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pilot", type=Path, required=True)
+    args = parser.parse_args()
+    pilot = args.pilot.resolve()
+    with tempfile.TemporaryDirectory() as work:
+        workspace = Path(work)
+        scene = workspace / "sky.gsa"
+        positions = [(-2, 7, 2), (2, 7, 2), (2, 7, 6), (-2, 7, 6)]
+        vertices = [(*position, 0, 1, 0, 0.75, 0.75, 0.75, 0.9, 0, 0, 0, 0) for position in positions]
+        write_fixture(scene, 8, vertices, (0, 2, 1, 0, 3, 2))
+        verify(*(render(pilot, scene, hour) for hour in ("12", "16.65", "0")))
+        verify_aerial_perspective(pilot, workspace)
+
+
+if __name__ == "__main__":
+    main()

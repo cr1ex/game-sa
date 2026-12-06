@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "environment/atmosphere.hpp"
+#include "environment/atmosphere_constants.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,20 +11,20 @@ namespace game_sa
 {
 namespace
 {
-constexpr double ground_radius_m = 6'371'000.0;
-constexpr double atmosphere_height_m = 100'000.0;
+constexpr double ground_radius_m = GAME_SA_ATMOSPHERE_GROUND_RADIUS;
+constexpr double atmosphere_height_m = GAME_SA_ATMOSPHERE_HEIGHT;
 constexpr double atmosphere_radius_m = ground_radius_m + atmosphere_height_m;
 const double top_tangent_m = std::sqrt(atmosphere_height_m * (atmosphere_radius_m + ground_radius_m));
-constexpr double rayleigh_scale_height_m = 8'000.0;
-constexpr double mie_scale_height_m = 1'200.0;
-constexpr double ozone_peak_m = 25'000.0;
-constexpr double ozone_half_width_m = 15'000.0;
-constexpr double solar_angular_radius = 0.265 * std::numbers::pi / 180.0;
+constexpr double rayleigh_scale_height_m = GAME_SA_RAYLEIGH_SCALE_HEIGHT;
+constexpr double mie_scale_height_m = GAME_SA_MIE_SCALE_HEIGHT;
+constexpr double ozone_peak_m = GAME_SA_OZONE_PEAK_HEIGHT;
+constexpr double ozone_half_width_m = GAME_SA_OZONE_HALF_WIDTH;
+constexpr double solar_angular_radius = GAME_SA_SOLAR_ANGULAR_RADIUS_DEGREES * std::numbers::pi / 180.0;
 
 // Sea-level coefficients in inverse meters for the reference clear atmosphere.
-constexpr AtmosphericRgb rayleigh_extinction{5.802e-6, 13.558e-6, 33.100e-6};
-constexpr AtmosphericRgb ozone_absorption{0.650e-6, 1.881e-6, 0.085e-6};
-constexpr double mie_extinction = 4.440e-6;
+constexpr AtmosphericRgb rayleigh_extinction{GAME_SA_RAYLEIGH_EXTINCTION};
+constexpr AtmosphericRgb ozone_absorption{GAME_SA_OZONE_ABSORPTION};
+constexpr double mie_extinction = GAME_SA_MIE_EXTINCTION;
 
 struct Observer
 {
@@ -152,6 +153,12 @@ AtmosphericRgb TransmittanceLut::sample(double height_m, double up_cosine) const
     return result;
 }
 
+const TransmittanceLut& clear_atmosphere_lut()
+{
+    static const TransmittanceLut transmittance;
+    return transmittance;
+}
+
 AtmosphericRgb solar_transmittance(double height_m, double sun_up_cosine)
 {
     const auto observer = observer_at(height_m, sun_up_cosine);
@@ -165,7 +172,7 @@ AtmosphericRgb solar_transmittance(double height_m, double sun_up_cosine)
     const double visible = std::max(disc_area, 0.0) / std::numbers::pi;
     // Integrate horizontal strips of the visible disc. The analytic exposed area fades to zero at contact.
     constexpr int strips = 5;
-    static const TransmittanceLut transmittance;
+    const auto& transmittance = clear_atmosphere_lut();
     AtmosphericRgb sum{};
     double weight_sum = 0.0;
     for (int i = 0; i < strips; ++i)

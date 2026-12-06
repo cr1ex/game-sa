@@ -106,11 +106,18 @@ def stop(process):
             process.wait(timeout=3)
 
 
-def compare_window(x11, display, window, preview, width, height):
+def read_preview(preview, width, height):
     header = f"P6\n{width} {height}\n255\n".encode()
     data = preview.read_bytes()
     if not data.startswith(header) or len(data) != len(header) + 3 * width * height:
         raise RuntimeError("Unexpected capture dimensions")
+    data = data[len(header):]
+    peak_offset = max(range(0, len(data), 3), key=data.__getitem__)
+    return data, peak_offset
+
+
+def compare_window(x11, display, window, reference, width, height):
+    data, peak_offset = reference
     image = x11.get_image(display, window, 0, 0, width, height, c.c_ulong(-1), 2)
     if not image:
         return None
@@ -121,25 +128,38 @@ def compare_window(x11, display, window, preview, width, height):
                 texel = x11.pixel(image, x, y)
                 rgb = tuple((texel >> shift) & 255 for shift in (16, 8, 0))
                 colors.add(rgb)
-                offset = len(header) + 3 * (y * width + x)
+                offset = 3 * (y * width + x)
                 total_difference += sum(abs(a - b) for a, b in zip(rgb, data[offset:offset + 3]))
                 channels += 3
+        peak_y, peak_x = divmod(peak_offset // 3, width)
+        red_at_peak = (x11.pixel(image, peak_x, peak_y) >> 16) & 255
     finally:
         x11.destroy_image(image)
     difference = total_difference / channels
-    return difference if len(colors) >= 8 and difference <= 1.5 else None
+    peak_error = abs(red_at_peak - data[peak_offset])
+    return difference if len(colors) >= 2 and difference <= 1.5 and peak_error <= 5 else None
 
 
-def exercise(args, workspace, display_name, x11, display):
-    env = dict(os.environ, DISPLAY=display_name, SDL_VIDEODRIVER="x11")
-    pack = workspace / "tide-gauge.gsa"
-    preview = workspace / "reference.ppm"
-    subprocess.run([sys.executable, args.cooker, args.model, pack], cwd=workspace, check=True, timeout=10)
-    command = [args.pilot, "--scene-pack", pack, "--width", "480", "--height", "270"]
-    subprocess.run([*command, "--output", preview], cwd=workspace, env=env, check=True, timeout=15)
-    log = workspace / "presentation.log"
+def start_window(command, workspace, env, log):
     with log.open("wb") as stream:
-        app = subprocess.Popen([*command, "--window"], cwd=workspace, env=env, stdout=stream, stderr=subprocess.STDOUT)
+        return subprocess.Popen([*command, "--window"], cwd=workspace, env=env, stdout=stream, stderr=subprocess.STDOUT)
+
+
+def check_close(x11, display, window, app, log):
+    x11.close_pilot(display, window)
+    status = app.wait(timeout=10)
+    output = log.read_text()
+    if status != 0 or re.search(r"validation error|VUID-|SYNC-HAZARD|ERROR / SPEC", output, re.I):
+        raise RuntimeError(f"Vulkan presentation failed (exit {status})\n{output}")
+
+
+def check_frozen_sky(command, workspace, env, display, x11, hour):
+    command = [*command, "--hour", hour, "--time-scale", "0"]
+    preview = workspace / "reference.ppm"
+    subprocess.run([*command, "--output", preview], cwd=workspace, env=env, check=True, timeout=15)
+    reference = read_preview(preview, 480, 270)
+    log = workspace / "presentation.log"
+    app = start_window(command, workspace, env, log)
 
     def latest_drawable():
         draws = PRESENTED.findall(log.read_text())
@@ -155,9 +175,12 @@ def exercise(args, workspace, display_name, x11, display):
         generation = expect_drawable(480, 270)
         window = await_result(lambda: x11.find_pilot(display), "SDL window did not appear", app, log)
         x11.sync(display, 0)
-        difference = await_result(lambda: compare_window(x11, display, window, preview, 480, 270),
+        difference = await_result(lambda: compare_window(x11, display, window, reference, 480, 270),
                                   "Presented pixels disagree with the offscreen capture", app, log)
-        print(f"GPU presentation agrees with offscreen capture, mean error {difference:.4f}/255")
+        print(f"GPU presentation at {hour} h agrees with offscreen capture, mean error {difference:.4f}/255")
+        if hour != "12":
+            check_close(x11, display, window, app, log)
+            return
         for i in range(100):
             width, height = (440, 265) if i % 2 == 0 else (510, 280)
             x11.resize(display, window, width, height)
@@ -175,14 +198,53 @@ def exercise(args, workspace, display_name, x11, display):
         x11.sync(display, 0)
         expect_drawable(490, 300, generation)
 
-        x11.close_pilot(display, window)
-        status = app.wait(timeout=10)
-        output = log.read_text()
-        if status != 0 or re.search(r"validation error|VUID-|SYNC-HAZARD|ERROR / SPEC", output, re.I):
-            raise RuntimeError(f"Vulkan presentation failed (exit {status})\n{output}")
+        check_close(x11, display, window, app, log)
         print("100 resizes, hide, restore and clean window close passed")
     finally:
         stop(app)
+
+
+def check_sky_update(command, workspace, env, display, x11):
+    log = workspace / "accelerated-sky.log"
+    app = start_window([*command, "--hour", "16", "--time-scale", "3600"], workspace, env, log)
+    try:
+        await_result(lambda: PRESENTED.search(log.read_text()), "No initial accelerated-sky frame", app, log)
+        window = await_result(lambda: x11.find_pilot(display), "SDL window did not appear", app, log)
+
+        def red_sky():
+            image = x11.get_image(display, window, 20, 2, 240, 14, c.c_ulong(-1), 2)
+            if not image:
+                return None
+            try:
+                return sum((x11.pixel(image, x, 8) >> 16) & 255 for x in range(0, 240, 12)) / 20
+            finally:
+                x11.destroy_image(image)
+
+        def bright():
+            level = red_sky()
+            return level if level is not None and level >= 20 else None
+
+        initial = await_result(bright, "Sky never brightened before sunset", app, log)
+
+        def darkened():
+            level = red_sky()
+            return level if level is not None and level < initial * 0.5 else None
+
+        later = await_result(darkened, "Sky lookup did not update across sunset", app, log)
+        check_close(x11, display, window, app, log)
+        print(f"Presented sky updated across the accelerated sunset ({initial:.1f} to {later:.1f}).")
+    finally:
+        stop(app)
+
+
+def exercise(args, workspace, display_name, x11, display):
+    env = dict(os.environ, DISPLAY=display_name, SDL_VIDEODRIVER="x11")
+    pack = workspace / "tide-gauge.gsa"
+    subprocess.run([sys.executable, args.cooker, args.model, pack], cwd=workspace, check=True, timeout=10)
+    command = [args.pilot, "--scene-pack", pack, "--width", "480", "--height", "270"]
+    for hour in ("12", "16.65", "0"):
+        check_frozen_sky(command, workspace, env, display, x11, hour)
+    check_sky_update(command, workspace, env, display, x11)
 
 
 def main():

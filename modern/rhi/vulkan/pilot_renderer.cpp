@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "rhi/vulkan/pilot_renderer.hpp"
+#include "rhi/vulkan/atmosphere_pass.hpp"
 #include "rhi/vulkan/common.hpp"
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
 #include "rhi/vulkan/swapchain.hpp"
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -25,26 +27,14 @@ namespace game_sa
 namespace
 {
 using vulkan::check;
+using vulkan::Buffer;
+using vulkan::Image;
 using vulkan::image_transition;
 using vulkan::structure;
 
 constexpr auto color_format = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr auto depth_format = VK_FORMAT_D32_SFLOAT;
-constexpr auto host_memory = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 constexpr auto shader_stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-
-struct Buffer
-{
-    VkBuffer handle = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-};
-
-struct Target
-{
-    VkImage image = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    VkImageView view = VK_NULL_HANDLE;
-};
 
 class PilotRenderer
 {
@@ -67,16 +57,13 @@ public:
 private:
     void create_instance(std::span<const char* const> extensions);
     void create_device();
-    std::uint32_t memory_type(std::uint32_t supported, VkMemoryPropertyFlags flags) const;
-    void create_buffer(Buffer& buffer, VkDeviceSize bytes, VkBufferUsageFlags usage);
-    void upload(Buffer& buffer, const void* data, VkDeviceSize bytes);
-    void create_target(Target& target, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect);
-    void destroy_target(Target& target);
+    void create_frame_targets(VkImageUsageFlags color_usage);
     void create_pipeline(const std::filesystem::path& shader_directory);
     void upload_scene(const Scene& scene);
+    void initialize_scene(const Scene& scene, const std::filesystem::path& shader_directory);
     void create_frame_commands();
     void begin_frame_commands();
-    void record_scene(const FrameConstants& frame) const;
+    void record_scene(const FrameConstants& frame);
     void capture(const FrameConstants& frame);
     void submit(const VkSemaphoreSubmitInfo* wait = nullptr, const VkSemaphoreSubmitInfo* signal = nullptr);
     void write_output(const std::filesystem::path& output) const;
@@ -92,8 +79,9 @@ private:
     Buffer vertices_;
     Buffer indices_;
     Buffer readback_;
-    Target color_;
-    Target depth_;
+    Image color_;
+    Image depth_;
+    std::unique_ptr<vulkan::AtmospherePass> atmosphere_;
     VkShaderModule vertex_shader_ = VK_NULL_HANDLE;
     VkShaderModule fragment_shader_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
@@ -132,13 +120,12 @@ PilotRenderer::~PilotRenderer()
         vkDestroyShaderModule(device_, vertex_shader_, nullptr);
         vkDestroyShaderModule(device_, fragment_shader_, nullptr);
 
-        destroy_target(depth_);
-        destroy_target(color_);
-        for (const Buffer& buffer : {vertices_, indices_, readback_})
-        {
-            vkDestroyBuffer(device_, buffer.handle, nullptr);
-            vkFreeMemory(device_, buffer.memory, nullptr);
-        }
+        atmosphere_.reset();
+        vulkan::destroy_image(device_, depth_);
+        vulkan::destroy_image(device_, color_);
+        vulkan::destroy_buffer(device_, vertices_);
+        vulkan::destroy_buffer(device_, indices_);
+        vulkan::destroy_buffer(device_, readback_);
         vkDestroyDevice(device_, nullptr);
     }
     if (surface_)
@@ -211,7 +198,8 @@ void PilotRenderer::create_device()
     int best_rank = -1;
     constexpr auto no_queue = std::numeric_limits<std::uint32_t>::max();
     const VkFormatFeatureFlags color_features = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
-        (surface_ ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT : VK_FORMAT_FEATURE_TRANSFER_SRC_BIT);
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+        VK_FORMAT_FEATURE_TRANSFER_DST_BIT | (surface_ ? 0 : VK_FORMAT_FEATURE_TRANSFER_SRC_BIT);
     for (VkPhysicalDevice candidate : devices)
     {
         VkPhysicalDeviceProperties properties{};
@@ -323,72 +311,13 @@ void PilotRenderer::create_device()
 #endif
 }
 
-std::uint32_t PilotRenderer::memory_type(std::uint32_t supported, VkMemoryPropertyFlags flags) const
+void PilotRenderer::create_frame_targets(VkImageUsageFlags color_usage)
 {
-    VkPhysicalDeviceMemoryProperties properties{};
-    vkGetPhysicalDeviceMemoryProperties(physical_, &properties);
-    for (std::uint32_t i = 0; i < properties.memoryTypeCount; ++i)
-    {
-        if ((supported & (1u << i)) && (properties.memoryTypes[i].propertyFlags & flags) == flags)
-            return i;
-    }
-    throw std::runtime_error("No suitable Vulkan memory type for the pilot");
-}
-
-void PilotRenderer::create_buffer(Buffer& buffer, VkDeviceSize bytes, VkBufferUsageFlags usage)
-{
-    auto info = structure<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
-    info.size = bytes;
-    info.usage = usage;
-    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    check(vkCreateBuffer(device_, &info, nullptr, &buffer.handle), "vkCreateBuffer");
-
-    VkMemoryRequirements requirements{};
-    vkGetBufferMemoryRequirements(device_, buffer.handle, &requirements);
-    auto allocation = structure<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
-    allocation.allocationSize = requirements.size;
-    allocation.memoryTypeIndex = memory_type(requirements.memoryTypeBits, host_memory);
-    check(vkAllocateMemory(device_, &allocation, nullptr, &buffer.memory), "vkAllocateMemory (buffer)");
-    check(vkBindBufferMemory(device_, buffer.handle, buffer.memory, 0), "vkBindBufferMemory");
-}
-
-void PilotRenderer::upload(Buffer& buffer, const void* data, VkDeviceSize bytes)
-{
-    void* mapped = nullptr;
-    check(vkMapMemory(device_, buffer.memory, 0, bytes, 0, &mapped), "vkMapMemory (upload)");
-    std::memcpy(mapped, data, static_cast<std::size_t>(bytes));
-    vkUnmapMemory(device_, buffer.memory);
-}
-
-void PilotRenderer::create_target(Target& target, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect)
-{
-    auto info = structure<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
-    info.imageType = VK_IMAGE_TYPE_2D;
-    info.format = format;
-    info.extent = {size_.width, size_.height, 1};
-    info.mipLevels = 1;
-    info.arrayLayers = 1;
-    info.samples = VK_SAMPLE_COUNT_1_BIT;
-    info.tiling = VK_IMAGE_TILING_OPTIMAL;
-    info.usage = usage;
-    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    check(vkCreateImage(device_, &info, nullptr, &target.image), "vkCreateImage");
-
-    VkMemoryRequirements requirements{};
-    vkGetImageMemoryRequirements(device_, target.image, &requirements);
-    auto allocation = structure<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
-    allocation.allocationSize = requirements.size;
-    allocation.memoryTypeIndex = memory_type(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    check(vkAllocateMemory(device_, &allocation, nullptr, &target.memory), "vkAllocateMemory (image)");
-    check(vkBindImageMemory(device_, target.image, target.memory, 0), "vkBindImageMemory");
-
-    auto view = structure<VkImageViewCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
-    view.image = target.image;
-    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    view.format = format;
-    view.subresourceRange = {aspect, 0, 1, 0, 1};
-    check(vkCreateImageView(device_, &view, nullptr, &target.view), "vkCreateImageView");
+    const VkExtent2D extent{size_.width, size_.height};
+    vulkan::create_image(physical_, device_, color_, extent, color_format,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | color_usage, VK_IMAGE_ASPECT_COLOR_BIT);
+    vulkan::create_image(physical_, device_, depth_, extent, depth_format,
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
 }
 
 void PilotRenderer::create_pipeline(const std::filesystem::path& shader_directory)
@@ -397,7 +326,10 @@ void PilotRenderer::create_pipeline(const std::filesystem::path& shader_director
     fragment_shader_ = vulkan::load_shader(device_, shader_directory / "pilot.frag.spv");
 
     const VkPushConstantRange constants{shader_stages, 0, sizeof(FrameConstants)};
+    const auto atmosphere_layout = atmosphere_->descriptor_layout();
     auto layout = structure<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+    layout.setLayoutCount = 1;
+    layout.pSetLayouts = &atmosphere_layout;
     layout.pushConstantRangeCount = 1;
     layout.pPushConstantRanges = &constants;
     check(vkCreatePipelineLayout(device_, &layout, nullptr, &layout_), "vkCreatePipelineLayout");
@@ -503,8 +435,9 @@ void PilotRenderer::begin_frame_commands()
     check(vkBeginCommandBuffer(command_, &begin), "vkBeginCommandBuffer");
 }
 
-void PilotRenderer::record_scene(const FrameConstants& frame) const
+void PilotRenderer::record_scene(const FrameConstants& frame)
 {
+    atmosphere_->record_lookup_updates(command_, frame);
     const std::array barriers{
         image_transition(color_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
@@ -519,13 +452,11 @@ void PilotRenderer::record_scene(const FrameConstants& frame) const
     dependency.pImageMemoryBarriers = barriers.data();
     vkCmdPipelineBarrier2(command_, &dependency);
 
-    const float daylight = frame.sun_color_and_daylight[3];
     auto color = structure<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
     color.imageView = color_.view;
     color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    color.clearValue.color = {{0.013f + 0.31f * daylight, 0.019f + 0.49f * daylight, 0.031f + 0.72f * daylight, 1}};
     auto depth = structure<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
     depth.imageView = depth_.view;
     depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -542,11 +473,14 @@ void PilotRenderer::record_scene(const FrameConstants& frame) const
     vkCmdBeginRendering(command_, &scope);
     vkCmdBindPipeline(command_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vulkan::set_render_area(command_, scope.renderArea);
+    const auto descriptors = atmosphere_->descriptors();
+    vkCmdBindDescriptorSets(command_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &descriptors, 0, nullptr);
     constexpr VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers(command_, 0, 1, &vertices_.handle, &offset);
     vkCmdBindIndexBuffer(command_, indices_.handle, 0, VK_INDEX_TYPE_UINT32);
     vkCmdPushConstants(command_, layout_, shader_stages, 0, sizeof(frame), &frame);
     vkCmdDrawIndexed(command_, index_count_, 1, 0, 0, 0);
+    atmosphere_->record_background(command_, frame);
     vkCmdEndRendering(command_);
 }
 
@@ -658,15 +592,11 @@ std::string PilotRenderer::run(const Scene& scene, const FrameConstants& frame,
 {
     create_instance({});
     create_device();
-    create_target(color_, color_format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-        VK_IMAGE_ASPECT_COLOR_BIT);
-    create_target(depth_, depth_format, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+    create_frame_targets(VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
 
     const auto readback_bytes = static_cast<VkDeviceSize>(size_.width) * size_.height * 4 * sizeof(std::uint16_t);
-    create_buffer(readback_, readback_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    upload_scene(scene);
-    create_pipeline(shader_directory);
-    create_frame_commands();
+    vulkan::create_host_buffer(physical_, device_, readback_, readback_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    initialize_scene(scene, shader_directory);
     capture(frame);
     write_output(output);
     return device_name();
@@ -676,19 +606,27 @@ void PilotRenderer::upload_scene(const Scene& scene)
 {
     const auto vertex_bytes = scene.vertices.size() * sizeof(Vertex);
     const auto index_bytes = scene.indices.size() * sizeof(std::uint32_t);
-    create_buffer(vertices_, vertex_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-    create_buffer(indices_, index_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-    upload(vertices_, scene.vertices.data(), vertex_bytes);
-    upload(indices_, scene.indices.data(), index_bytes);
+    vulkan::create_host_buffer(physical_, device_, vertices_, vertex_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+    vulkan::create_host_buffer(physical_, device_, indices_, index_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+    vulkan::upload_bytes(device_, vertices_, scene.vertices.data(), vertex_bytes);
+    vulkan::upload_bytes(device_, indices_, scene.indices.data(), index_bytes);
     index_count_ = static_cast<std::uint32_t>(scene.indices.size());
 }
 
-void PilotRenderer::destroy_target(Target& target)
+void PilotRenderer::initialize_scene(const Scene& scene, const std::filesystem::path& shader_directory)
 {
-    vkDestroyImageView(device_, target.view, nullptr);
-    vkDestroyImage(device_, target.image, nullptr);
-    vkFreeMemory(device_, target.memory, nullptr);
-    target = {};
+    upload_scene(scene);
+    create_frame_commands();
+    atmosphere_ = std::make_unique<vulkan::AtmospherePass>(device_);
+    atmosphere_->create(physical_, shader_directory, color_format, depth_format);
+    create_pipeline(shader_directory);
+
+    begin_frame_commands();
+    atmosphere_->record_upload(command_);
+    submit();
+    check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, 30'000'000'000), "vkWaitForFences (atmosphere upload)");
+    submitted_ = false;
+    atmosphere_->release_upload();
 }
 
 std::string PilotRenderer::device_name() const
@@ -707,9 +645,7 @@ void PilotRenderer::start_window(const Scene& scene, const std::filesystem::path
     if (!surface_)
         throw std::runtime_error("Vulkan platform did not create a surface");
     create_device();
-    upload_scene(scene);
-    create_pipeline(shader_directory);
-    create_frame_commands();
+    initialize_scene(scene, shader_directory);
     const auto semaphore = structure<VkSemaphoreCreateInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
     check(vkCreateSemaphore(device_, &semaphore, nullptr, &image_ready_), "vkCreateSemaphore (acquire)");
     shader_directory_ = shader_directory;
@@ -730,11 +666,9 @@ bool PilotRenderer::draw_window(const Camera& camera, RenderSize requested_size,
         const auto extent = swapchain_->extent();
         requested_size_ = requested_size;
         size_ = {extent.width, extent.height};
-        destroy_target(depth_);
-        destroy_target(color_);
-        create_target(color_, color_format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-            VK_IMAGE_ASPECT_COLOR_BIT);
-        create_target(depth_, depth_format, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+        vulkan::destroy_image(device_, depth_);
+        vulkan::destroy_image(device_, color_);
+        create_frame_targets(VK_IMAGE_USAGE_SAMPLED_BIT);
         swapchain_->set_hdr_source(color_.view, shader_directory_);
         present_dirty_ = false;
         ++swapchain_generation_;

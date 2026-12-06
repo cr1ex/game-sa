@@ -3,9 +3,9 @@
 This is the first standalone target for the [graphics overhaul](../docs/overhaul/README.md). It uses a 60 Hz simulation
 clock and loads either an original standalone scene pack or generated material calibration swatches. The optional
 Vulkan 1.3 backend renders into an RGBA16F target with reversed-Z depth, then writes a tone-mapped sRGB preview.
-Its HLSL shaders compile to SPIR-V at build time. A 256 × 64 CPU transmittance lookup attenuates and colors the direct
-sun in the GGX material pass. The pilot generates the table once from a spherical atmosphere. The ambient term and
-sky clear remain provisional.
+Its HLSL shaders compile to SPIR-V at build time. The spherical clear-air model shares transmittance, single
+and multiple scattering between the HDR sky and the camera-to-surface path. A nine-coefficient sky projection
+lights the diffuse part of the GGX materials. The sun disc is drawn analytically at its physical angular size.
 
 ## Build and run
 
@@ -26,8 +26,9 @@ support. A Vulkan SDK can supply the headers and loader. Put DXC on `PATH` or co
 cmake -S modern -B build/modern-vulkan -DCMAKE_BUILD_TYPE=Release -DGAME_SA_WITH_VULKAN=ON
 cmake --build build/modern-vulkan
 ctest --test-dir build/modern-vulkan --output-on-failure
-build/modern-vulkan/world_pilot --hour 12 --output noon.ppm
-build/modern-vulkan/world_pilot --hour 21 --output night.ppm
+build/modern-vulkan/world_pilot --hour 12 --time-scale 0 --output noon.ppm
+build/modern-vulkan/world_pilot --hour 16.65 --time-scale 0 --output twilight.ppm
+build/modern-vulkan/world_pilot --hour 0 --time-scale 0 --output night.ppm
 ```
 
 For a multi-configuration generator, select `--config Release` when building and `-C Release` with CTest. Its
@@ -45,12 +46,17 @@ cmake -S modern -B build/modern-window -DCMAKE_BUILD_TYPE=Release \
   -DGAME_SA_WITH_VULKAN=ON -DGAME_SA_WITH_VULKAN_WINDOW=ON
 cmake --build build/modern-window
 build/modern-window/world_pilot --window --scene-pack build/tide-gauge.gsa
+build/modern-window/world_pilot --window --scene-pack build/tide-gauge.gsa --hour 16 --time-scale 600
 ```
 
+`--hour` takes decimal local solar time. `--time-scale` sets solar seconds per simulation second. The default is
+one, zero freezes the sun, and 600 advances ten solar minutes per simulation second.
+
 On Linux with SDL built for X11, Xvfb and Python 3.8+, reconfigure with `-DGAME_SA_TEST_VULKAN_X11=ON`.
-`ctest --test-dir build/modern-window --output-on-failure` compares presented pixels to an offscreen capture and
-exercises 100 resizes, hiding, restoring and closing the window. Run with the Vulkan validation layer and
-synchronization validation enabled for GPU synchronization checks.
+`ctest --test-dir build/modern-window --output-on-failure` compares presented pixels to day, twilight and night
+captures and exercises 100 resizes, hiding, restoring, closing and lookup updates during accelerated sunset.
+The offscreen atmosphere test checks the solar disc, diffuse twilight and haze over distance. Run with the Vulkan
+validation layer and synchronization validation enabled for GPU synchronization checks.
 
 The [pilot workflow](../.github/workflows/modern-pilot.yml) runs a separate headless build and the Linux Vulkan/X11
 regression suite. It uses a pinned Debian image and a checksum-verified DXC release for the Vulkan job.

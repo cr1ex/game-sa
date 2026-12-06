@@ -7,6 +7,6 @@
 
 namespace game_sa
 {
-void run_pilot_window(const Scene& scene, RenderSize size, unsigned initial_hour,
+void run_pilot_window(const Scene& scene, RenderSize size, double initial_hour, unsigned time_scale,
     const std::filesystem::path& shader_directory);
 }

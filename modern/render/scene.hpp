@@ -51,7 +51,7 @@ struct alignas(16) FrameConstants
     std::array<float, 4> up_and_projection_scale;
     std::array<float, 4> forward;
     std::array<float, 4> sun_direction_and_intensity;
-    std::array<float, 4> sun_color_and_daylight;
+    std::array<float, 4> sun_transmission;
 };
 
 static_assert(sizeof(Vertex) == 56);

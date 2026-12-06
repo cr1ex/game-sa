@@ -11,7 +11,7 @@ namespace
 {
 bool verify_lut()
 {
-    static const game_sa::TransmittanceLut lut;
+    const auto& lut = game_sa::clear_atmosphere_lut();
     constexpr double ground_radius_m = 6'371'000.0;
     constexpr int intervals = 128;
     constexpr double max_allowed_error = 0.003;
@@ -100,8 +100,8 @@ int main()
     const auto camera = game_sa::make_calibration_scene().camera;
     const auto noon = game_sa::make_camera_frame(camera, {480, 270}, 12.0);
     const auto night = game_sa::make_camera_frame(camera, {480, 270}, 0.0);
-    const auto& noon_rgb = noon.sun_color_and_daylight;
-    const auto& night_rgb = night.sun_color_and_daylight;
+    const auto& noon_rgb = noon.sun_transmission;
+    const auto& night_rgb = night.sun_transmission;
     if (!(noon_rgb[0] < 1.f && noon_rgb[0] > noon_rgb[1] && noon_rgb[1] > noon_rgb[2]) ||
         night_rgb[0] != 0.f || night_rgb[1] != 0.f || night_rgb[2] != 0.f)
     {

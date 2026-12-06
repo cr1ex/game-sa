@@ -1,15 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-struct FrameConstants
-{
-    float4 eyeAndNear;
-    float4 rightAndInverseAspect;
-    float4 upAndProjectionScale;
-    float4 forward;
-    float4 sunDirectionAndIntensity;
-    float4 sunColorAndDaylight;
-};
-
-[[vk::push_constant]] ConstantBuffer<FrameConstants> frame;
+#include "atmosphere.hlsli"
 
 struct VertexInput
 {
@@ -54,9 +44,10 @@ Surface VSMain(VertexInput input)
 
 float4 PSMain(Surface surface) : SV_Target0
 {
-    const float pi = 3.14159265359;
     float3 n = normalize(surface.normal);
-    float3 v = normalize(frame.eyeAndNear.xyz - surface.position);
+    float3 toCamera = frame.eyeAndNear.xyz - surface.position;
+    float viewDistance = length(toCamera);
+    float3 v = toCamera / max(viewDistance, 1e-6);
     float3 l = frame.sunDirectionAndIntensity.xyz;
     float3 halfVector = v + l;
     float3 h = halfVector * rsqrt(max(dot(halfVector, halfVector), 1e-8));
@@ -76,14 +67,15 @@ float4 PSMain(Surface surface) : SV_Target0
     float3 f = f0 + (1 - f0) * pow(1 - voH, 5);
     float3 diffuse = (1 - f) * (1 - surface.metallic) * surface.baseColor / pi;
     float3 direct = (diffuse + distribution * visibility * f)
-        * noL * frame.sunDirectionAndIntensity.w * frame.sunColorAndDaylight.xyz;
+        * noL * frame.sunDirectionAndIntensity.w * frame.sunTransmission.xyz;
 
-    // A provisional soft environment keeps the material chart readable before the sky LUT and probes land.
-    float daylight = frame.sunColorAndDaylight.w;
-    float3 sky = lerp(float3(0.016, 0.026, 0.045), float3(0.30, 0.39, 0.52), daylight);
-    float3 ambient = sky * (
-        surface.baseColor * (1 - surface.metallic) * lerp(0.22, 0.75, saturate(n.y))
-        + f0 * lerp(0.08, 0.48, saturate(reflect(-v, n).y))
-    );
-    return float4(direct + ambient + surface.emissive, 1);
+    float3 ambient = diffuseSkyIrradiance(n) * (1 - f0) * (1 - surface.metallic) * surface.baseColor / pi;
+    float height = observerHeight();
+    float3 viewRay = -v;
+    float mediumEnd = viewRay.y < horizonCosine(height)
+        ? pathToGround(height, viewRay.y) : pathToTop(height, viewRay.y);
+    LightAlongRay air = integrateAir(viewRay, l, height, min(viewDistance * 0.001, mediumEnd), 3, true);
+    float3 radiance = (direct + ambient + surface.emissive) * air.transmission +
+        air.radiance * frame.sunDirectionAndIntensity.w;
+    return float4(radiance, 1);
 }
