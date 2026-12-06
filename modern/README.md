@@ -35,6 +35,23 @@ For a multi-configuration generator, select `--config Release` when building and
 executable is normally under `Release/`. The sample renders a single offscreen frame, with `--fps` controlling the
 simulated frame schedule for the fixed timestep check.
 
+### Fixed-exposure reference
+
+The pilot uses 127,500 lx of direct normal illuminance above the atmosphere. The clear-air model attenuates
+the three linear sRGB channels. The headless and offscreen commands report the photopic sum in lux at
+camera height, first normal to the light and then projected onto a horizontal surface.
+
+The reference exposure is EV100 15, equivalent to ISO 100, f/16 and 1/128 s. The frame multiplies
+sunlight and sky illumination by `1 / (1.2 × 2^15)` before storing HDR color. Scene pack version 1
+emissive factors stay in the pilot's pre-exposed linear RGB scale.
+
+The calibration scene's first sphere has 18% reflectance. Run the Vulkan atmosphere test to render
+a flat neutral 18% card at noon, low sun and midnight and print the measured pixels and illuminance.
+
+```sh
+ctest --test-dir build/modern-vulkan -R modern_vulkan_atmosphere -V
+```
+
 ## Present in a desktop window
 
 Install an SDL 3.2 development package and configure an optional window build. The window uses the same scene and

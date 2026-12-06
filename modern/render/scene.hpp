@@ -44,19 +44,28 @@ struct RenderSize
     std::uint32_t height;
 };
 
+inline constexpr unsigned pilot_exposure_ev100 = 15;
+
 struct alignas(16) FrameConstants
 {
     std::array<float, 4> eye_and_near;
     std::array<float, 4> right_and_inverse_aspect;
     std::array<float, 4> up_and_projection_scale;
     std::array<float, 4> forward;
-    std::array<float, 4> sun_direction_and_intensity;
+    std::array<float, 4> sun_direction_and_intensity; // xyz direction, w pre-exposed illuminance before the atmosphere
     std::array<float, 4> sun_transmission;
 };
 
 static_assert(sizeof(Vertex) == 56);
 static_assert(sizeof(FrameConstants) == 96);
 
+struct SolarIlluminance
+{
+    double direct_normal_lux;
+    double direct_horizontal_lux;
+};
+
 Scene make_calibration_scene();
 FrameConstants make_camera_frame(const Camera& camera, RenderSize size, double local_solar_hour);
+SolarIlluminance measure_solar_illuminance(const FrameConstants& frame);
 }

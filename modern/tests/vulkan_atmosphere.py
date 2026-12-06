@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Verify the HDR sky, projected sunlight and diffuse sky on an independent scene."""
+"""Verify the HDR sky, projected sunlight and photometry on independent scenes."""
 
 import argparse
 import math
@@ -14,8 +14,10 @@ import zlib
 WIDTH, HEIGHT, FOV = 480, 270, 44
 
 
-def write_fixture(path, height, vertices, indices):
-    camera = struct.pack("<7f", 0, height, 0, 0, height, 1, FOV)
+def write_fixture(path, height, vertices, indices, target_height=None):
+    if target_height is None:
+        target_height = height
+    camera = struct.pack("<7f", 0, height, 0, 0, target_height, 1, FOV)
     geometry = b"".join(struct.pack("<14f", *vertex) for vertex in vertices)
     payload = camera + geometry + struct.pack(f"<{len(indices)}I", *indices)
     header = struct.pack("<8sIIIIQII", b"GSASCENE", 1, len(vertices), len(indices), 56, len(payload),
@@ -35,7 +37,7 @@ def render(pilot, scene, hour):
     image = output.read_bytes()
     if not image.startswith(header) or len(image) != len(header) + 3 * WIDTH * HEIGHT:
         raise RuntimeError(f"Malformed Vulkan capture at {hour}")
-    return image[len(header):]
+    return image[len(header):], result.stdout
 
 
 def pixel(image, x, y):
@@ -78,7 +80,7 @@ def verify_aerial_perspective(pilot, workspace):
     scene = workspace / "aerial.gsa"
     write_fixture(scene, 40, vertices, (0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6))
     horizontal_offset = round(0.3 * HEIGHT / (2 * math.tan(math.radians(FOV / 2))))
-    day, night = (render(pilot, scene, hour) for hour in ("12", "0"))
+    day, night = (render(pilot, scene, hour)[0] for hour in ("12", "0"))
     near_x, far_x = WIDTH // 2 + horizontal_offset, WIDTH // 2 - horizontal_offset
     near_day, far_day = pixel(day, near_x, HEIGHT // 2), pixel(day, far_x, HEIGHT // 2)
     near_night, far_night = pixel(night, near_x, HEIGHT // 2), pixel(night, far_x, HEIGHT // 2)
@@ -86,6 +88,44 @@ def verify_aerial_perspective(pilot, workspace):
         raise RuntimeError(f"Aerial perspective: near/far day {near_day}/{far_day}, night {near_night}/{far_night}")
     print(f"Aerial perspective: blue rises {near_day[2]} to {far_day[2]} by day, "
           f"emissive red falls {near_night[0]} to {far_night[0]} at night.")
+
+
+def pre_exposed_luminance(rgb):
+    linear = []
+    for channel in rgb:
+        value = channel / 255.0
+        mapped = value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+        if mapped >= 1.0:
+            raise RuntimeError(f"Clipped gray reference patch {rgb}")
+        linear.append(mapped / (1 - mapped))
+    return sum(value * weight for value, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
+
+
+def verify_photometry(pilot, workspace):
+    # A close horizontal card and a near-normal view keep distance haze and grazing glints small.
+    positions = [(-3, 0, -2), (3, 0, -2), (3, 0, 4), (-3, 0, 4)]
+    vertices = [(*position, 0, 1, 0, 0.18, 0.18, 0.18, 1, 0, 0, 0, 0) for position in positions]
+    scene = workspace / "gray-card.gsa"
+    write_fixture(scene, 4, vertices, (0, 2, 1, 0, 3, 2), target_height=0)
+    measurements = []
+    for hour in ("12", "8", "0"):
+        image, log = render(pilot, scene, hour)
+        match = re.search(
+            r"Direct solar illuminance at camera height (\S+) lx normal, (\S+) lx horizontal, EV100 15\b", log)
+        if not match:
+            raise RuntimeError(f"Missing fixed-exposure photometry at {hour}\n{log}")
+        normal_lux, horizontal_lux = map(float, match.groups())
+        gray = pixel(image, WIDTH // 2, HEIGHT // 2)
+        measurements.append((normal_lux, horizontal_lux, pre_exposed_luminance(gray)))
+        print(f"Gray card at {hour} h: {gray} sRGB, {normal_lux:g} lx normal, {horizontal_lux:g} lx horizontal.")
+    (noon_normal, noon_lux, noon_gray), (low_normal, low_lux, low_gray), (night_normal, night_lux, night_gray) = measurements
+    if not (noon_normal > low_normal > night_normal == 0 and noon_lux > low_lux > night_lux == 0):
+        raise RuntimeError(f"Unexpected direct solar illuminance: {measurements}")
+    # Lambertian direct luminance with the dielectric Fresnel factor and the fixed exposure.
+    # The rendered card adds the GGX specular term and the diffuse sky.
+    direct_gray = 0.18 * 0.96 * noon_lux / (math.pi * 1.2 * 2 ** 15)
+    if not (0.9 * direct_gray < noon_gray < 2.5 * direct_gray and noon_gray > low_gray > night_gray):
+        raise RuntimeError(f"Unexpected pre-exposed gray card luminance: {measurements}, direct term {direct_gray}")
 
 
 def main():
@@ -99,8 +139,9 @@ def main():
         positions = [(-2, 7, 2), (2, 7, 2), (2, 7, 6), (-2, 7, 6)]
         vertices = [(*position, 0, 1, 0, 0.75, 0.75, 0.75, 0.9, 0, 0, 0, 0) for position in positions]
         write_fixture(scene, 8, vertices, (0, 2, 1, 0, 3, 2))
-        verify(*(render(pilot, scene, hour) for hour in ("12", "16.65", "0")))
+        verify(*(render(pilot, scene, hour)[0] for hour in ("12", "16.65", "0")))
         verify_aerial_perspective(pilot, workspace)
+        verify_photometry(pilot, workspace)
 
 
 if __name__ == "__main__":

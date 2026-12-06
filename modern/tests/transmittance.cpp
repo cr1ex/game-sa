@@ -47,6 +47,52 @@ bool verify_lut()
     std::cout << "LUT maximum absolute channel error vs CPU integration: " << max_observed_error << '\n';
     return true;
 }
+
+bool verify_photometric_reference()
+{
+    constexpr game_sa::RenderSize size{480, 270};
+    constexpr game_sa::Camera above_air{{0, 100'000.f, 0}, {0, 100'000.f, 1}, 44.f};
+    const auto above_frame = game_sa::make_camera_frame(above_air, size, 12.0);
+    const auto above = game_sa::measure_solar_illuminance(above_frame);
+    constexpr double solar_reference_lux = 127'500.0;
+    constexpr double expected_pre_exposed = solar_reference_lux / (1.2 * 32'768.0);
+    if (std::abs(above.direct_normal_lux - solar_reference_lux) > 0.1 ||
+        std::abs(above_frame.sun_direction_and_intensity[3] - expected_pre_exposed) > 0.00001)
+    {
+        std::cerr << "The unattenuated solar illuminance or EV100 reference has changed\n";
+        return false;
+    }
+
+    constexpr game_sa::Camera at_sea{{0, 0, 0}, {0, 0, 1}, 44.f};
+    double previous_horizontal_lux = 0;
+    for (double hour : {8.0, 9.0, 12.0})
+    {
+        const auto frame = game_sa::make_camera_frame(at_sea, size, hour);
+        const auto beam = game_sa::measure_solar_illuminance(frame);
+        const double up = frame.sun_direction_and_intensity[1];
+        // The independent clear-air ray integral gives a reference outside the finite-disc transition.
+        const auto direct = game_sa::atmospheric_transmittance(0.0, up);
+        const double expected_normal_lux = solar_reference_lux *
+            (0.2126 * direct[0] + 0.7152 * direct[1] + 0.0722 * direct[2]);
+        if (std::abs(beam.direct_normal_lux - expected_normal_lux) > 500.0 ||
+            std::abs(beam.direct_horizontal_lux - expected_normal_lux * up) > 500.0 * up ||
+            beam.direct_horizontal_lux <= previous_horizontal_lux)
+        {
+            std::cerr << "Photometric reference mismatch at solar hour " << hour << '\n';
+            return false;
+        }
+        previous_horizontal_lux = beam.direct_horizontal_lux;
+        std::cout << "Solar hour " << hour << ": " << beam.direct_normal_lux << " lx normal, "
+            << beam.direct_horizontal_lux << " lx horizontal\n";
+    }
+    const auto night = game_sa::measure_solar_illuminance(game_sa::make_camera_frame(at_sea, size, 0.0));
+    if (night.direct_normal_lux != 0.0 || night.direct_horizontal_lux != 0.0)
+    {
+        std::cerr << "Direct sunlight remained at midnight\n";
+        return false;
+    }
+    return true;
+}
 }
 
 int main()
@@ -108,4 +154,5 @@ int main()
         std::cerr << "The scene frame does not carry atmospheric attenuation to the material shader\n";
         return 1;
     }
+    return verify_photometric_reference() ? 0 : 1;
 }

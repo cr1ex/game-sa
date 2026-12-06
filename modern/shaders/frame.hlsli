@@ -5,7 +5,7 @@ struct FrameConstants
     float4 rightAndInverseAspect;
     float4 upAndProjectionScale;
     float4 forward;
-    float4 sunDirectionAndIntensity;
+    float4 sunDirectionAndIntensity; // xyz direction, w pre-exposed illuminance before the atmosphere
     float4 sunTransmission;
 };
 

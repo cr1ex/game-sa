@@ -151,6 +151,9 @@ int main(int argc, char** argv)
         std::cout << "World pilot: " << ticks << " fixed simulation ticks at " << options.fps
             << " display frames per second, " << scene.indices.size() / 3 << " triangles, sun elevation sine "
             << frame.sun_direction_and_intensity[1] << '\n';
+        const auto solar = game_sa::measure_solar_illuminance(frame);
+        std::cout << "Direct solar illuminance at camera height " << solar.direct_normal_lux << " lx normal, "
+            << solar.direct_horizontal_lux << " lx horizontal, EV100 " << game_sa::pilot_exposure_ev100 << '\n';
         if (!options.scene_pack.empty())
             std::cout << "Scene pack: " << options.scene_pack.string() << '\n';
 
