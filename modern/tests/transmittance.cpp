@@ -2,9 +2,52 @@
 #include "environment/atmosphere.hpp"
 #include "render/scene.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <numbers>
+
+namespace
+{
+bool verify_lut()
+{
+    static const game_sa::TransmittanceLut lut;
+    constexpr double ground_radius_m = 6'371'000.0;
+    constexpr int intervals = 128;
+    constexpr double max_allowed_error = 0.003;
+    double max_observed_error = 0.0;
+    for (double height_m : {0.0, 1'500.0, 8'000.0, 35'000.0, 100'000.0})
+    {
+        const double radius_m = ground_radius_m + height_m;
+        const double horizon = -std::sqrt(height_m * (radius_m + ground_radius_m)) / radius_m;
+        if (lut.sample(height_m, horizon - 0.0001) != game_sa::AtmosphericRgb{})
+        {
+            std::cerr << "LUT leaked sunlight below the horizon at " << height_m << " m\n";
+            return false;
+        }
+        for (int i = 0; i <= intervals; ++i)
+        {
+            const double fraction = static_cast<double>(i) / intervals;
+            const double direction = std::lerp(horizon, 1.0, fraction * fraction);
+            const auto expected = game_sa::atmospheric_transmittance(height_m, direction);
+            const auto actual = lut.sample(height_m, direction);
+            for (std::size_t channel = 0; channel < expected.size(); ++channel)
+            {
+                const double error = std::abs(actual[channel] - expected[channel]);
+                if (!(error <= max_allowed_error))
+                {
+                    std::cerr << "LUT error " << error << " at " << height_m << " m, zenith cosine "
+                        << direction << ", channel " << channel << '\n';
+                    return false;
+                }
+                max_observed_error = std::max(max_observed_error, error);
+            }
+        }
+    }
+    std::cout << "LUT maximum absolute channel error vs CPU integration: " << max_observed_error << '\n';
+    return true;
+}
+}
 
 int main()
 {
@@ -38,6 +81,9 @@ int main()
         std::cerr << "Atmospheric extinction or the altitude-dependent horizon is inconsistent\n";
         return 1;
     }
+
+    if (!verify_lut())
+        return 1;
 
     constexpr auto radius = 0.265 * std::numbers::pi / 180.0;
     const auto eclipsed = solar_transmittance(0.0, -std::sin(radius * 1.01));

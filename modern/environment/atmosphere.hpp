@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 
 namespace game_sa
 {
@@ -9,6 +10,18 @@ using AtmosphericRgb = std::array<double, 3>;
 
 // Fraction of incident light reaching the point, in linear RGB. Height is above sea level.
 AtmosphericRgb atmospheric_transmittance(double height_m, double up_cosine);
+
+class TransmittanceLut
+{
+public:
+    TransmittanceLut();
+    AtmosphericRgb sample(double height_m, double up_cosine) const;
+
+private:
+    static constexpr std::size_t columns = 256;
+    static constexpr std::size_t rows = 64;
+    std::array<std::array<std::array<float, 3>, columns>, rows> values_{};
+};
 
 // Direct sunlight averaged over the finite solar disc, including any part below the spherical horizon.
 AtmosphericRgb solar_transmittance(double height_m, double sun_up_cosine);

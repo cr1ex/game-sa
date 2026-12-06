@@ -3,8 +3,9 @@
 This is the first standalone target for the [graphics overhaul](../docs/overhaul/README.md). It uses a 60 Hz simulation
 clock and loads either an original standalone scene pack or generated material calibration swatches. The optional
 Vulkan 1.3 backend renders into an RGBA16F target with reversed-Z depth, then writes a tone-mapped sRGB preview.
-Its HLSL shaders compile to SPIR-V at build time. A spherical atmosphere attenuates and colors the direct sun in the
-GGX material pass. The ambient term and sky clear remain provisional.
+Its HLSL shaders compile to SPIR-V at build time. A 256 × 64 CPU transmittance lookup attenuates and colors the direct
+sun in the GGX material pass. The pilot generates the table once from a spherical atmosphere. The ambient term and
+sky clear remain provisional.
 
 ## Build and run
 
