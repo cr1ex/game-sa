@@ -29,4 +29,7 @@ void destroy_image(VkDevice device, Image& image);
 
 VkPipeline create_fullscreen_pipeline(VkDevice device, VkShaderModule vertex, VkShaderModule fragment,
     const char* fragment_entry, VkPipelineLayout layout, VkFormat color, VkFormat depth = VK_FORMAT_UNDEFINED);
+
+VkPipeline create_mesh_pipeline(VkDevice device, VkShaderModule vertex, VkShaderModule fragment,
+    const char* fragment_entry, VkPipelineLayout layout, VkFormat color, VkFormat depth);
 }

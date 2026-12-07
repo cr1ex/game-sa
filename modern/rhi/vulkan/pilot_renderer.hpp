@@ -44,5 +44,6 @@ struct VulkanPreview
 };
 
 VulkanPreview render_vulkan_preview(const Scene& scene, const FrameConstants& frame, RenderSize size,
-    const std::filesystem::path& shader_directory, const std::filesystem::path& output, bool measure_exposure);
+    const std::filesystem::path& shader_directory, const std::filesystem::path& output, bool measure_exposure,
+    bool sun_shadows = false);
 }

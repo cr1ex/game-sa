@@ -67,6 +67,15 @@ struct alignas(16) FrameConstants
 static_assert(sizeof(Vertex) == 56);
 static_assert(sizeof(FrameConstants) == 96);
 
+struct alignas(16) SunShadowProjection
+{
+    std::array<float, 4> x;
+    std::array<float, 4> y;
+    std::array<float, 4> depth;
+};
+
+static_assert(sizeof(SunShadowProjection) == 48);
+
 struct SolarIlluminance
 {
     double direct_normal_lux;
@@ -75,5 +84,7 @@ struct SolarIlluminance
 
 Scene make_calibration_scene();
 FrameConstants make_camera_frame(const Camera& camera, RenderSize size, double local_solar_hour);
+SunShadowProjection make_sun_shadow_projection(const Scene& scene, const FrameConstants& frame,
+    std::uint32_t resolution);
 SolarIlluminance measure_solar_illuminance(const FrameConstants& frame);
 }

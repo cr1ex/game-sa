@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "atmosphere.hlsli"
+#include "sun_shadow.hlsli"
+
+[[vk::binding(0, 1)]] ConstantBuffer<SunShadowProjection> sunProjection;
+[[vk::binding(1, 1)]] Texture2D<float> sunShadowDepth;
 
 struct VertexInput
 {
@@ -42,7 +46,30 @@ Surface VSMain(VertexInput input)
     return output;
 }
 
-float4 PSMain(Surface surface) : SV_Target0
+float sunVisibility(float3 position)
+{
+    float3 shadow = projectSunShadow(position, sunProjection);
+    if (any(abs(shadow.xy) >= 1) || shadow.z <= 0 || shadow.z >= 1)
+        return 1;
+
+    uint width, height;
+    sunShadowDepth.GetDimensions(width, height);
+    float2 location = (0.5 * shadow.xy + 0.5) * float2(width, height) - 0.5;
+    int2 first = int2(floor(location));
+    int2 limit = int2(width, height) - 1;
+    float2 weight = frac(location);
+    float2 rows;
+    [unroll]
+    for (int y = 0; y < 2; ++y)
+    {
+        float left = sunShadowDepth.Load(int3(clamp(first + int2(0, y), 0, limit), 0));
+        float right = sunShadowDepth.Load(int3(clamp(first + int2(1, y), 0, limit), 0));
+        rows[y] = lerp(shadow.z >= left ? 1.0 : 0.0, shadow.z >= right ? 1.0 : 0.0, weight.x);
+    }
+    return lerp(rows.x, rows.y, weight.y);
+}
+
+float4 shadeSurface(Surface surface, float directVisibility)
 {
     float3 n = normalize(surface.normal);
     float3 toCamera = frame.eyeAndNear.xyz - surface.position;
@@ -67,7 +94,7 @@ float4 PSMain(Surface surface) : SV_Target0
     float3 f = f0 + (1 - f0) * pow(1 - voH, 5);
     float3 diffuse = (1 - f) * (1 - surface.metallic) * surface.baseColor / pi;
     float3 direct = (diffuse + distribution * visibility * f)
-        * noL * frame.sunDirectionAndIntensity.w * frame.sunTransmission.xyz;
+        * noL * frame.sunDirectionAndIntensity.w * frame.sunTransmission.xyz * directVisibility;
 
     float3 ambient = diffuseSkyIrradiance(n) * (1 - f0) * (1 - surface.metallic) * surface.baseColor / pi;
     float height = observerHeight();
@@ -78,4 +105,14 @@ float4 PSMain(Surface surface) : SV_Target0
     float3 radiance = (direct + ambient + surface.emissive) * air.transmission +
         air.radiance * frame.sunDirectionAndIntensity.w;
     return float4(radiance, 1);
+}
+
+float4 PSMain(Surface surface) : SV_Target0
+{
+    return shadeSurface(surface, 1.0);
+}
+
+float4 PSShadowed(Surface surface) : SV_Target0
+{
+    return shadeSurface(surface, sunVisibility(surface.position));
 }

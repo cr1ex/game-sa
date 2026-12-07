@@ -2,6 +2,7 @@
 #include "rhi/vulkan/pilot_renderer.hpp"
 #include "rhi/vulkan/atmosphere_pass.hpp"
 #include "rhi/vulkan/common.hpp"
+#include "rhi/vulkan/sun_shadow_pass.hpp"
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
 #include "rhi/vulkan/exposure_pass.hpp"
 #include "rhi/vulkan/swapchain.hpp"
@@ -47,7 +48,7 @@ public:
     ~PilotRenderer();
 
     VulkanPreview run(const Scene& scene, const FrameConstants& frame, const std::filesystem::path& shader_directory,
-        const std::filesystem::path& output, bool measure_exposure);
+        const std::filesystem::path& output, bool measure_exposure, bool sun_shadows);
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
     void start_window(const Scene& scene, const std::filesystem::path& shader_directory,
         std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface,
@@ -60,7 +61,7 @@ public:
 
 private:
     void create_instance(std::span<const char* const> extensions);
-    void create_device(bool require_compute = false);
+    void create_device(bool require_compute = false, bool require_sampleable_depth = false);
     void create_frame_targets(VkImageUsageFlags color_usage);
     void create_pipeline(const std::filesystem::path& shader_directory);
     void upload_scene(const Scene& scene);
@@ -86,6 +87,7 @@ private:
     Image color_;
     Image depth_;
     std::unique_ptr<vulkan::AtmospherePass> atmosphere_;
+    std::unique_ptr<vulkan::SunShadowPass> sun_shadow_;
     VkShaderModule vertex_shader_ = VK_NULL_HANDLE;
     VkShaderModule fragment_shader_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
@@ -132,6 +134,7 @@ PilotRenderer::~PilotRenderer()
         vkDestroyShaderModule(device_, fragment_shader_, nullptr);
 
         atmosphere_.reset();
+        sun_shadow_.reset();
         vulkan::destroy_image(device_, depth_);
         vulkan::destroy_image(device_, color_);
         vulkan::destroy_buffer(device_, vertices_);
@@ -197,7 +200,7 @@ void PilotRenderer::create_instance(std::span<const char* const> extensions)
     check(vkCreateInstance(&instance_info, nullptr, &instance_), "vkCreateInstance");
 }
 
-void PilotRenderer::create_device(bool require_compute)
+void PilotRenderer::create_device(bool require_compute, bool require_sampleable_depth)
 {
     std::uint32_t count = 0;
     check(vkEnumeratePhysicalDevices(instance_, &count, nullptr), "vkEnumeratePhysicalDevices");
@@ -212,6 +215,8 @@ void PilotRenderer::create_device(bool require_compute)
     const VkFormatFeatureFlags color_features = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
         VK_FORMAT_FEATURE_TRANSFER_DST_BIT | (surface_ ? 0 : VK_FORMAT_FEATURE_TRANSFER_SRC_BIT);
+    const VkFormatFeatureFlags depth_features = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
+        (require_sampleable_depth ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT : 0);
     for (VkPhysicalDevice candidate : devices)
     {
         VkPhysicalDeviceProperties properties{};
@@ -230,7 +235,7 @@ void PilotRenderer::create_device(bool require_compute)
         vkGetPhysicalDeviceFeatures2(candidate, &features);
         if (!modern_features.dynamicRendering || !modern_features.synchronization2 ||
             !supports_format(candidate, color_format, color_features) ||
-            !supports_format(candidate, depth_format, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
+            !supports_format(candidate, depth_format, depth_features))
             continue;
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
         if (surface_ && !supports_swapchain(candidate))
@@ -285,6 +290,8 @@ void PilotRenderer::create_device(bool require_compute)
 
     if (!physical_ && require_compute)
         throw std::runtime_error("HDR metering requires a Vulkan 1.3 graphics queue with compute support");
+    if (!physical_ && require_sampleable_depth)
+        throw std::runtime_error("Sun shadows require a Vulkan 1.3 graphics device with sampled D32_SFLOAT depth");
     if (!physical_)
         throw std::runtime_error(surface_ ?
             "No Vulkan 1.3 device with graphics, presentation and the pilot color/depth formats" :
@@ -337,92 +344,21 @@ void PilotRenderer::create_frame_targets(VkImageUsageFlags color_usage)
 void PilotRenderer::create_pipeline(const std::filesystem::path& shader_directory)
 {
     vertex_shader_ = vulkan::load_shader(device_, shader_directory / "pilot.vert.spv");
-    fragment_shader_ = vulkan::load_shader(device_, shader_directory / "pilot.frag.spv");
+    fragment_shader_ = vulkan::load_shader(device_, shader_directory /
+        (sun_shadow_ ? "pilot-shadowed.frag.spv" : "pilot.frag.spv"));
 
     const VkPushConstantRange constants{shader_stages, 0, sizeof(FrameConstants)};
-    const auto atmosphere_layout = atmosphere_->descriptor_layout();
+    const std::array layouts{atmosphere_->descriptor_layout(),
+        sun_shadow_ ? sun_shadow_->descriptor_layout() : VK_NULL_HANDLE};
     auto layout = structure<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
-    layout.setLayoutCount = 1;
-    layout.pSetLayouts = &atmosphere_layout;
+    layout.setLayoutCount = sun_shadow_ ? 2 : 1;
+    layout.pSetLayouts = layouts.data();
     layout.pushConstantRangeCount = 1;
     layout.pPushConstantRanges = &constants;
     check(vkCreatePipelineLayout(device_, &layout, nullptr, &layout_), "vkCreatePipelineLayout");
 
-    auto vertex_stage = structure<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
-    vertex_stage.stage = VK_SHADER_STAGE_VERTEX_BIT;
-    vertex_stage.module = vertex_shader_;
-    vertex_stage.pName = "VSMain";
-    auto fragment_stage = vertex_stage;
-    fragment_stage.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    fragment_stage.module = fragment_shader_;
-    fragment_stage.pName = "PSMain";
-    const std::array stages{vertex_stage, fragment_stage};
-
-    const VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
-    const std::array<VkVertexInputAttributeDescription, 6> attributes{{
-        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)},
-        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
-        {2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, base_color)},
-        {3, 0, VK_FORMAT_R32_SFLOAT, offsetof(Vertex, roughness)},
-        {4, 0, VK_FORMAT_R32_SFLOAT, offsetof(Vertex, metallic)},
-        {5, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, emissive)},
-    }};
-    auto input = structure<VkPipelineVertexInputStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
-    input.vertexBindingDescriptionCount = 1;
-    input.pVertexBindingDescriptions = &binding;
-    input.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(attributes.size());
-    input.pVertexAttributeDescriptions = attributes.data();
-
-    auto assembly = structure<VkPipelineInputAssemblyStateCreateInfo>(
-        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
-    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-
-    auto view = structure<VkPipelineViewportStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO);
-    view.viewportCount = 1;
-    view.scissorCount = 1;
-    constexpr std::array dynamic_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    auto dynamic = structure<VkPipelineDynamicStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO);
-    dynamic.dynamicStateCount = static_cast<std::uint32_t>(dynamic_states.size());
-    dynamic.pDynamicStates = dynamic_states.data();
-
-    auto raster = structure<VkPipelineRasterizationStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO);
-    raster.polygonMode = VK_POLYGON_MODE_FILL;
-    raster.cullMode = VK_CULL_MODE_NONE;
-    raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    raster.lineWidth = 1.0f;
-
-    auto samples = structure<VkPipelineMultisampleStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
-    samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    auto depth = structure<VkPipelineDepthStencilStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO);
-    depth.depthTestEnable = VK_TRUE;
-    depth.depthWriteEnable = VK_TRUE;
-    depth.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
-
-    VkPipelineColorBlendAttachmentState output{};
-    output.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-        VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    auto blend = structure<VkPipelineColorBlendStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
-    blend.attachmentCount = 1;
-    blend.pAttachments = &output;
-    auto rendering = structure<VkPipelineRenderingCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO);
-    rendering.colorAttachmentCount = 1;
-    rendering.pColorAttachmentFormats = &color_format;
-    rendering.depthAttachmentFormat = depth_format;
-
-    auto info = structure<VkGraphicsPipelineCreateInfo>(VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO);
-    info.pNext = &rendering;
-    info.stageCount = static_cast<std::uint32_t>(stages.size());
-    info.pStages = stages.data();
-    info.pVertexInputState = &input;
-    info.pInputAssemblyState = &assembly;
-    info.pViewportState = &view;
-    info.pRasterizationState = &raster;
-    info.pMultisampleState = &samples;
-    info.pDepthStencilState = &depth;
-    info.pColorBlendState = &blend;
-    info.pDynamicState = &dynamic;
-    info.layout = layout_;
-    check(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline_), "vkCreateGraphicsPipelines");
+    pipeline_ = vulkan::create_mesh_pipeline(device_, vertex_shader_, fragment_shader_,
+        sun_shadow_ ? "PSShadowed" : "PSMain", layout_, color_format, depth_format);
 }
 
 void PilotRenderer::create_frame_commands()
@@ -487,8 +423,9 @@ void PilotRenderer::record_scene(const FrameConstants& frame)
     vkCmdBeginRendering(command_, &scope);
     vkCmdBindPipeline(command_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vulkan::set_render_area(command_, scope.renderArea);
-    const auto descriptors = atmosphere_->descriptors();
-    vkCmdBindDescriptorSets(command_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &descriptors, 0, nullptr);
+    const std::array descriptors{atmosphere_->descriptors(), sun_shadow_ ? sun_shadow_->descriptors() : VK_NULL_HANDLE};
+    vkCmdBindDescriptorSets(command_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, sun_shadow_ ? 2 : 1,
+        descriptors.data(), 0, nullptr);
     constexpr VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers(command_, 0, 1, &vertices_.handle, &offset);
     vkCmdBindIndexBuffer(command_, indices_.handle, 0, VK_INDEX_TYPE_UINT32);
@@ -501,6 +438,8 @@ void PilotRenderer::record_scene(const FrameConstants& frame)
 void PilotRenderer::capture(const FrameConstants& frame)
 {
     begin_frame_commands();
+    if (sun_shadow_)
+        sun_shadow_->record(command_, vertices_.handle, indices_.handle, index_count_);
     record_scene(frame);
     const auto to_copy = image_transition(color_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -646,11 +585,19 @@ std::optional<ExposureMeasurement> PilotRenderer::write_output(const std::filesy
 }
 
 VulkanPreview PilotRenderer::run(const Scene& scene, const FrameConstants& frame,
-    const std::filesystem::path& shader_directory, const std::filesystem::path& output, bool measure_exposure)
+    const std::filesystem::path& shader_directory, const std::filesystem::path& output, bool measure_exposure,
+    bool sun_shadows)
 {
+    const bool shadowed = sun_shadows &&
+        std::any_of(frame.sun_transmission.begin(), frame.sun_transmission.begin() + 3, [](float value) { return value > 0; });
     create_instance({});
-    create_device();
+    create_device(false, shadowed);
     create_frame_targets(VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    if (shadowed)
+    {
+        sun_shadow_ = std::make_unique<vulkan::SunShadowPass>(device_);
+        sun_shadow_->create(physical_, depth_format, scene, frame, shader_directory);
+    }
 
     const auto readback_bytes = static_cast<VkDeviceSize>(size_.width) * size_.height * 4 * sizeof(std::uint16_t);
     vulkan::create_host_buffer(physical_, device_, readback_, readback_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
@@ -822,9 +769,10 @@ std::ostream& operator<<(std::ostream& stream, const ExposureMeasurement& measur
 }
 
 VulkanPreview render_vulkan_preview(const Scene& scene, const FrameConstants& frame, RenderSize size,
-    const std::filesystem::path& shader_directory, const std::filesystem::path& output, bool measure_exposure)
+    const std::filesystem::path& shader_directory, const std::filesystem::path& output, bool measure_exposure,
+    bool sun_shadows)
 {
-    return PilotRenderer(size).run(scene, frame, shader_directory, output, measure_exposure);
+    return PilotRenderer(size).run(scene, frame, shader_directory, output, measure_exposure, sun_shadows);
 }
 
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)

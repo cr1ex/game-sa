@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
+#include <stdexcept>
 
 namespace game_sa
 {
@@ -39,6 +41,11 @@ Vec3 cross(Vec3 a, Vec3 b)
 Vec3 normalize(Vec3 v)
 {
     return multiply(v, 1.0f / std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z));
+}
+
+double dot(Vec3 a, Vec3 b)
+{
+    return static_cast<double>(a.x) * b.x + static_cast<double>(a.y) * b.y + static_cast<double>(a.z) * b.z;
 }
 
 void quad(Scene& scene, const std::array<Vec3, 4>& points, Vec3 normal, Material material)
@@ -167,5 +174,48 @@ SolarIlluminance measure_solar_illuminance(const FrameConstants& frame)
     const double direct_normal_lux = solar_illuminance_toa_lux * photopic_transmission;
     const double upward_projection = std::max(frame.sun_direction_and_intensity[1], 0.f);
     return {direct_normal_lux, direct_normal_lux * upward_projection};
+}
+
+SunShadowProjection make_sun_shadow_projection(const Scene& scene, const FrameConstants& frame,
+    std::uint32_t resolution)
+{
+    const auto& light = frame.sun_direction_and_intensity;
+    const Vec3 sun = normalize({light[0], light[1], light[2]});
+    const Vec3 reference_up = std::abs(sun.y) < 0.98f ? Vec3{0,1,0} : Vec3{1,0,0};
+    const Vec3 right = normalize(cross(reference_up, sun));
+    const Vec3 down = cross(right, sun);
+    const std::array axes{right, down, sun};
+    constexpr double infinity = std::numeric_limits<double>::infinity();
+    std::array low{infinity, infinity, infinity};
+    std::array high{-infinity, -infinity, -infinity};
+    for (const auto& vertex : scene.vertices)
+    {
+        for (std::size_t axis = 0; axis < axes.size(); ++axis)
+        {
+            const auto light_coordinate = dot(vertex.position, axes[axis]);
+            low[axis] = std::min(low[axis], light_coordinate);
+            high[axis] = std::max(high[axis], light_coordinate);
+        }
+    }
+
+    const double span = std::max({high[0] - low[0], high[1] - low[1], 1.0});
+    const double half_extent = 0.5 * span + std::max(0.05, 2.0 * span / resolution);
+    const double texel = 2.0 * half_extent / resolution;
+    const auto row = [](Vec3 axis, double scale, double offset) {
+        auto result = vector_and_scalar(multiply(axis, static_cast<float>(scale)), static_cast<float>(offset));
+        if (!std::all_of(result.begin(), result.end(), [](float value) { return std::isfinite(value); }))
+            throw std::runtime_error("Sun shadow projection exceeds the supported scene range");
+        return result;
+    };
+    const auto center = [&](std::size_t axis) {
+        return std::round(0.5 * (low[axis] + high[axis]) / texel) * texel;
+    };
+
+    // Light-facing points have larger depth to match the reversed-Z depth test.
+    const double depth_margin = std::max(0.1, 0.01 * (high[2] - low[2]));
+    const double depth_scale = 1.0 / (high[2] - low[2] + 2.0 * depth_margin);
+    return {row(right, 1.0 / half_extent, -center(0) / half_extent),
+        row(down, 1.0 / half_extent, -center(1) / half_extent),
+        row(sun, depth_scale, -(low[2] - depth_margin) * depth_scale)};
 }
 }
