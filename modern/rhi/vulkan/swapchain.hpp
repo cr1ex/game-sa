@@ -27,7 +27,7 @@ public:
     void set_hdr_source(VkImageView view, const std::filesystem::path& shader_directory);
     VkResult acquire(VkSemaphore ready, std::uint32_t& index) const;
     VkSemaphore render_finished(std::uint32_t index) const { return images_[index].render_finished; }
-    void record(VkCommandBuffer command, VkImage hdr, std::uint32_t index) const;
+    void record(VkCommandBuffer command, std::uint32_t index) const;
     VkResult present(VkQueue queue, std::uint32_t index) const;
 
 private:

@@ -3,6 +3,7 @@
 #include "rhi/vulkan/atmosphere_pass.hpp"
 #include "rhi/vulkan/common.hpp"
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
+#include "rhi/vulkan/exposure_pass.hpp"
 #include "rhi/vulkan/swapchain.hpp"
 #include "rhi/vulkan/window_renderer.hpp"
 #endif
@@ -17,6 +18,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <ostream>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -48,15 +50,16 @@ public:
         const std::filesystem::path& output, bool measure_exposure);
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
     void start_window(const Scene& scene, const std::filesystem::path& shader_directory,
-        std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface);
-    bool draw_window(const Camera& camera, RenderSize requested_size, double solar_hour);
+        std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface,
+        bool measure_exposure);
+    VulkanWindowFrame draw_window(const Camera& camera, RenderSize requested_size, double solar_hour);
     std::uint32_t swapchain_generation() const { return swapchain_generation_; }
 #endif
     std::string device_name() const;
 
 private:
     void create_instance(std::span<const char* const> extensions);
-    void create_device();
+    void create_device(bool require_compute = false);
     void create_frame_targets(VkImageUsageFlags color_usage);
     void create_pipeline(const std::filesystem::path& shader_directory);
     void upload_scene(const Scene& scene);
@@ -99,6 +102,9 @@ private:
     RenderSize requested_size_{};
     std::filesystem::path shader_directory_;
     std::unique_ptr<vulkan::Swapchain> swapchain_;
+    std::unique_ptr<vulkan::ExposurePass> exposure_meter_;
+    std::uint32_t measured_generation_ = 0;
+    bool exposure_pending_ = false;
 #endif
 };
 
@@ -110,6 +116,7 @@ PilotRenderer::~PilotRenderer()
             vkDeviceWaitIdle(device_);
 
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
+        exposure_meter_.reset();
         swapchain_.reset();
         vkDestroySemaphore(device_, image_ready_, nullptr);
 #endif
@@ -186,7 +193,7 @@ void PilotRenderer::create_instance(std::span<const char* const> extensions)
     check(vkCreateInstance(&instance_info, nullptr, &instance_), "vkCreateInstance");
 }
 
-void PilotRenderer::create_device()
+void PilotRenderer::create_device(bool require_compute)
 {
     std::uint32_t count = 0;
     check(vkEnumeratePhysicalDevices(instance_, &count, nullptr), "vkEnumeratePhysicalDevices");
@@ -197,6 +204,7 @@ void PilotRenderer::create_device()
 
     int best_rank = -1;
     constexpr auto no_queue = std::numeric_limits<std::uint32_t>::max();
+    const VkQueueFlags required_queue = VK_QUEUE_GRAPHICS_BIT | (require_compute ? VK_QUEUE_COMPUTE_BIT : 0);
     const VkFormatFeatureFlags color_features = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
         VK_FORMAT_FEATURE_TRANSFER_DST_BIT | (surface_ ? 0 : VK_FORMAT_FEATURE_TRANSFER_SRC_BIT);
@@ -237,7 +245,7 @@ void PilotRenderer::create_device()
         {
             if (families[i].queueCount == 0)
                 continue;
-            const bool graphics = (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
+            const bool graphics = (families[i].queueFlags & required_queue) == required_queue;
             if (graphics && graphics_family == no_queue)
                 graphics_family = i;
             if (!surface_ && graphics)
@@ -271,6 +279,8 @@ void PilotRenderer::create_device()
         best_rank = device_rank(properties.deviceType);
     }
 
+    if (!physical_ && require_compute)
+        throw std::runtime_error("HDR metering requires a Vulkan 1.3 graphics queue with compute support");
     if (!physical_)
         throw std::runtime_error(surface_ ?
             "No Vulkan 1.3 device with graphics, presentation and the pilot color/depth formats" :
@@ -564,32 +574,25 @@ unsigned char to_ppm_channel(std::uint16_t half)
 
 ExposureMeasurement meter_hdr(std::span<const std::uint16_t> hdr, RenderSize size)
 {
-    constexpr double min_log_luminance = -12.0;
-    constexpr double bin_width = 0.5;
-    constexpr double min_ev100 = -8.0;
-    constexpr double max_ev100 = 20.0;
-
     ExposureMeasurement result;
-    const auto left = size.width / 4;
-    const auto top = size.height / 4;
-    const auto right = size.width - left;
-    const auto bottom = size.height - top;
-    const double min_luminance = std::exp2(min_log_luminance);
-    for (auto y = top; y < bottom; ++y)
+    const auto region = metering_region(size);
+    const double min_luminance = std::exp2(GAME_SA_HDR_MIN_LOG_LUMINANCE);
+    for (auto y = region.top; y < region.top + region.height; ++y)
     {
-        for (auto x = left; x < right; ++x)
+        for (auto x = region.left; x < region.left + region.width; ++x)
         {
             const std::size_t offset = 4 * (static_cast<std::size_t>(y) * size.width + x);
             const double hdr_luminance = linear_srgb_luminance(std::max(half_to_float(hdr[offset]), 0.f),
                 std::max(half_to_float(hdr[offset + 1]), 0.f), std::max(half_to_float(hdr[offset + 2]), 0.f));
             const double luminance = std::max(hdr_luminance / pilot_pre_exposure, min_luminance);
-            const auto bin = static_cast<std::size_t>((std::log2(luminance) - min_log_luminance) / bin_width);
+            const auto bin = static_cast<std::size_t>((std::log2(luminance) - GAME_SA_HDR_MIN_LOG_LUMINANCE) /
+                GAME_SA_HDR_BIN_WIDTH);
             ++result.histogram[std::min(bin, result.histogram.size() - 1)];
         }
     }
 
-    const auto samples = (right - left) * (bottom - top);
-    const auto trim = samples / 10;
+    const auto samples = region.width * region.height;
+    const auto trim = samples / GAME_SA_HDR_TAIL_DIVISOR;
     const auto last = samples - trim;
     std::uint32_t cumulative = 0;
     double sum = 0.0;
@@ -598,12 +601,12 @@ ExposureMeasurement meter_hdr(std::span<const std::uint16_t> hdr, RenderSize siz
         const auto begin = std::clamp(cumulative, trim, last);
         cumulative += result.histogram[bin];
         const auto end = std::clamp(cumulative, trim, last);
-        sum += (end - begin) * (min_log_luminance + (bin + 0.5) * bin_width);
+        sum += (end - begin) * (GAME_SA_HDR_MIN_LOG_LUMINANCE + (bin + 0.5) * GAME_SA_HDR_BIN_WIDTH);
     }
     const double log_luminance = sum / (samples - 2 * trim);
     result.luminance_cd_m2 = std::exp2(log_luminance);
-    // EV100 = log2(luminance * 100 / K) with a reflected-light calibration constant K of 12.5.
-    result.target_ev100 = std::clamp(log_luminance + 3.0, min_ev100, max_ev100);
+    result.target_ev100 = std::clamp(log_luminance + GAME_SA_HDR_EV100_OFFSET, GAME_SA_HDR_MIN_EV100,
+        GAME_SA_HDR_MAX_EV100);
     return result;
 }
 
@@ -688,31 +691,47 @@ std::string PilotRenderer::device_name() const
 
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
 void PilotRenderer::start_window(const Scene& scene, const std::filesystem::path& shader_directory,
-    std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface)
+    std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface,
+    bool measure_exposure)
 {
     create_instance(extensions);
     surface_ = create_surface(instance_);
     if (!surface_)
         throw std::runtime_error("Vulkan platform did not create a surface");
-    create_device();
+    create_device(measure_exposure);
     initialize_scene(scene, shader_directory);
     const auto semaphore = structure<VkSemaphoreCreateInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
     check(vkCreateSemaphore(device_, &semaphore, nullptr, &image_ready_), "vkCreateSemaphore (acquire)");
     shader_directory_ = shader_directory;
     swapchain_ = std::make_unique<vulkan::Swapchain>(device_);
+    if (measure_exposure)
+    {
+        exposure_meter_ = std::make_unique<vulkan::ExposurePass>(device_);
+        exposure_meter_->create(physical_, shader_directory);
+    }
 }
 
-bool PilotRenderer::draw_window(const Camera& camera, RenderSize requested_size, double solar_hour)
+VulkanWindowFrame PilotRenderer::draw_window(const Camera& camera, RenderSize requested_size, double solar_hour)
 {
+    VulkanWindowFrame frame;
     if (requested_size.width == 0 || requested_size.height == 0)
-        return false;
+        return frame;
+
+    check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, 30'000'000'000), "vkWaitForFences");
+    submitted_ = false;
+    if (exposure_pending_)
+    {
+        frame.exposure = exposure_meter_->read();
+        exposure_pending_ = false;
+    }
+
     if (present_dirty_ || requested_size.width != requested_size_.width || requested_size.height != requested_size_.height)
     {
         // Wait for both queues before retiring the old swapchain and its per-image semaphores.
         check(vkDeviceWaitIdle(device_), "vkDeviceWaitIdle (resize)");
         present_dirty_ = true;
         if (!swapchain_->recreate(physical_, surface_, requested_size, family_, present_family_))
-            return false;
+            return frame;
         const auto extent = swapchain_->extent();
         requested_size_ = requested_size;
         size_ = {extent.width, extent.height};
@@ -720,27 +739,39 @@ bool PilotRenderer::draw_window(const Camera& camera, RenderSize requested_size,
         vulkan::destroy_image(device_, color_);
         create_frame_targets(VK_IMAGE_USAGE_SAMPLED_BIT);
         swapchain_->set_hdr_source(color_.view, shader_directory_);
+        if (exposure_meter_)
+            exposure_meter_->set_hdr_source(color_.view);
         present_dirty_ = false;
         ++swapchain_generation_;
     }
 
-    check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, 30'000'000'000), "vkWaitForFences");
-    submitted_ = false;
     std::uint32_t image = 0;
     const auto acquired = swapchain_->acquire(image_ready_, image);
     if (acquired == VK_ERROR_OUT_OF_DATE_KHR)
     {
         present_dirty_ = true;
-        return false;
+        return frame;
     }
     if (acquired == VK_TIMEOUT || acquired == VK_NOT_READY)
-        return false;
+        return frame;
     if (acquired != VK_SUBOPTIMAL_KHR)
         check(acquired, "vkAcquireNextImageKHR");
 
     begin_frame_commands();
     record_scene(make_camera_frame(camera, size_, solar_hour));
-    swapchain_->record(command_, color_.image, image);
+    const bool measure = exposure_meter_ && measured_generation_ != swapchain_generation_;
+    const auto readers = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+        (measure ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE);
+    const auto to_read = image_transition(color_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, readers, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    auto dependency = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &to_read;
+    vkCmdPipelineBarrier2(command_, &dependency);
+    if (measure)
+        exposure_meter_->record(command_, size_);
+    swapchain_->record(command_, image);
 
     auto ready = structure<VkSemaphoreSubmitInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO);
     ready.semaphore = image_ready_;
@@ -750,14 +781,29 @@ bool PilotRenderer::draw_window(const Camera& camera, RenderSize requested_size,
     done.semaphore = swapchain_->render_finished(image);
     done.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     submit(&ready, &done);
+    if (measure)
+    {
+        measured_generation_ = swapchain_generation_;
+        exposure_pending_ = true;
+    }
 
     const auto presented = swapchain_->present(present_queue_, image);
     if (presented != VK_ERROR_OUT_OF_DATE_KHR && presented != VK_SUBOPTIMAL_KHR)
         check(presented, "vkQueuePresentKHR");
     present_dirty_ = acquired == VK_SUBOPTIMAL_KHR || presented != VK_SUCCESS;
-    return presented != VK_ERROR_OUT_OF_DATE_KHR;
+    frame.presented = presented != VK_ERROR_OUT_OF_DATE_KHR;
+    return frame;
 }
 #endif
+}
+
+std::ostream& operator<<(std::ostream& stream, const ExposureMeasurement& measurement)
+{
+    stream << "HDR luminance " << measurement.luminance_cd_m2 << " cd/m^2, target EV100 "
+        << measurement.target_ev100 << "\nHDR histogram";
+    for (auto count : measurement.histogram)
+        stream << ' ' << count;
+    return stream << '\n';
 }
 
 VulkanPreview render_vulkan_preview(const Scene& scene, const FrameConstants& frame, RenderSize size,
@@ -773,15 +819,15 @@ struct VulkanWindowRenderer::Impl
 };
 
 VulkanWindowRenderer::VulkanWindowRenderer(const Scene& scene, const std::filesystem::path& shader_directory,
-    std::span<const char* const> instance_extensions, const CreateSurface& create_surface)
+    std::span<const char* const> instance_extensions, const CreateSurface& create_surface, bool measure_exposure)
     : impl_(std::make_unique<Impl>())
 {
-    impl_->renderer.start_window(scene, shader_directory, instance_extensions, create_surface);
+    impl_->renderer.start_window(scene, shader_directory, instance_extensions, create_surface, measure_exposure);
 }
 
 VulkanWindowRenderer::~VulkanWindowRenderer() = default;
 
-bool VulkanWindowRenderer::draw(const Camera& camera, RenderSize requested_size, double solar_hour)
+VulkanWindowFrame VulkanWindowRenderer::draw(const Camera& camera, RenderSize requested_size, double solar_hour)
 {
     return impl_->renderer.draw_window(camera, requested_size, solar_hour);
 }

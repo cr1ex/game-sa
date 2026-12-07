@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <iosfwd>
 #include <optional>
 #include <string>
 
@@ -13,10 +14,27 @@ namespace game_sa
 {
 struct ExposureMeasurement
 {
-    std::array<std::uint32_t, 64> histogram{};
+    std::array<std::uint32_t, GAME_SA_HDR_BINS> histogram{};
     double luminance_cd_m2{};
     double target_ev100{};
 };
+
+std::ostream& operator<<(std::ostream& stream, const ExposureMeasurement& measurement);
+
+struct MeteringRegion
+{
+    std::uint32_t left;
+    std::uint32_t top;
+    std::uint32_t width;
+    std::uint32_t height;
+};
+
+constexpr MeteringRegion metering_region(RenderSize size)
+{
+    const auto left = size.width / 4;
+    const auto top = size.height / 4;
+    return {left, top, size.width - 2 * left, size.height - 2 * top};
+}
 
 struct VulkanPreview
 {

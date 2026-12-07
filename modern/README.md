@@ -65,6 +65,12 @@ included in the end bins. The meter drops the lowest and highest 10% of samples 
 remaining bin centers to estimate geometric mean luminance. It reports a target
 `EV100 = log2(luminance × 100 / 12.5)` limited to −8 through 20. The PPM uses the fixed EV100 15.
 
+Use `--measure-exposure` with `--window` to run the equivalent histogram and reduction as compute passes
+on the window's HDR image before tone mapping. The diagnostic records the first frame of each swapchain
+generation and reads back the 264-byte result after the existing frame fence. For a frozen comparison
+with an offscreen capture, use the same dimensions, scene and hour with `--time-scale 0`.
+Window presentation still uses the reference EV100 15.
+
 ## Present in a desktop window
 
 Install an SDL 3.2 development package and configure an optional window build. The window uses the same scene and

@@ -13,6 +13,7 @@ import zlib
 
 WIDTH, HEIGHT, FOV = 480, 270, 44
 PRE_EXPOSURE = 1 / (1.2 * 2 ** 15)
+GRAY_CARD_POSITIONS = [(-3, 0, -2), (3, 0, -2), (3, 0, 4), (-3, 0, 4)]
 
 
 def write_fixture(path, height, vertices, indices, target_height=None):
@@ -26,17 +27,17 @@ def write_fixture(path, height, vertices, indices, target_height=None):
     path.write_bytes(header + payload)
 
 
-def render(pilot, scene, hour, *flags):
+def render(pilot, scene, hour, *flags, width=WIDTH, height=HEIGHT):
     output = scene.with_name(f"{scene.stem}-{hour}.ppm")
-    result = subprocess.run([pilot, "--scene-pack", scene, "--width", str(WIDTH),
-                             "--height", str(HEIGHT), "--hour", hour, "--time-scale", "0", "--output", output, *flags],
+    result = subprocess.run([pilot, "--scene-pack", scene, "--width", str(width),
+                             "--height", str(height), "--hour", hour, "--time-scale", "0", "--output", output, *flags],
                             cwd=scene.parent, capture_output=True, text=True, timeout=15)
     log = result.stdout + result.stderr
     if result.returncode or re.search(r"validation error|VUID-|SYNC-HAZARD|ERROR / SPEC", log, re.I):
         raise RuntimeError(log)
-    header = f"P6\n{WIDTH} {HEIGHT}\n255\n".encode()
+    header = f"P6\n{width} {height}\n255\n".encode()
     image = output.read_bytes()
-    if not image.startswith(header) or len(image) != len(header) + 3 * WIDTH * HEIGHT:
+    if not image.startswith(header) or len(image) != len(header) + 3 * width * height:
         raise RuntimeError(f"Malformed Vulkan capture at {hour}")
     return image[len(header):], result.stdout
 
@@ -102,13 +103,13 @@ def pre_exposed_luminance(rgb):
     return sum(value * weight for value, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
 
 
-def exposure_report(log):
+def exposure_report(log, width=WIDTH, height=HEIGHT):
     target = re.search(r"^HDR luminance (\S+) cd/m\^2, target EV100 (\S+)$", log, re.M)
     histogram = re.search(r"^HDR histogram((?: \d+)+)$", log, re.M)
     if not (target and histogram):
         raise RuntimeError(f"Missing HDR exposure report\n{log}")
     bins = tuple(map(int, histogram[1].split()))
-    samples = (WIDTH - 2 * (WIDTH // 4)) * (HEIGHT - 2 * (HEIGHT // 4))
+    samples = (width - 2 * (width // 4)) * (height - 2 * (height // 4))
     if len(bins) != 64 or sum(bins) != samples:
         raise RuntimeError(f"Unexpected HDR histogram coverage: {bins}")
     luminance, ev100 = map(float, target.groups())
@@ -121,14 +122,22 @@ def gray_vertices(positions, reflectance=0.18, emissive_luminance=0.0):
             for position in positions]
 
 
-def verify_night_meter(pilot, workspace, positions):
+def write_gray_card(path):
+    write_fixture(path, 4, gray_vertices(GRAY_CARD_POSITIONS), (0, 2, 1, 0, 3, 2), target_height=0)
+
+
+def write_night_meter(path):
     # At midnight a 3.2 cd/m² card remains representable in FP16 and quantizes to black in the 8-bit preview.
     # A bright patch occupies less than the upper 10% trimmed from the histogram.
     highlight = [(0.25, 0.001, 0.85), (0.55, 0.001, 0.85),
                  (0.55, 0.001, 1.15), (0.25, 0.001, 1.15)]
-    vertices = gray_vertices(positions, 0.0, 3.2) + gray_vertices(highlight, 0.0, 1_000.0)
+    vertices = gray_vertices(GRAY_CARD_POSITIONS, 0.0, 3.2) + gray_vertices(highlight, 0.0, 1_000.0)
+    write_fixture(path, 4, vertices, (0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6), target_height=0)
+
+
+def verify_night_meter(pilot, workspace):
     scene = workspace / "night-meter.gsa"
-    write_fixture(scene, 4, vertices, (0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6), target_height=0)
+    write_night_meter(scene)
     image, log = render(pilot, scene, "0", "--measure-exposure")
     luminance, ev100, bins = exposure_report(log)
     # 3.2 lies in bin 27 centered at log2(L) = 1.75. Its calibrated exposure is 1.75 + 3.
@@ -142,9 +151,8 @@ def verify_night_meter(pilot, workspace, positions):
 
 def verify_photometry(pilot, workspace):
     # A close horizontal card and a near-normal view keep distance haze and grazing glints small.
-    positions = [(-3, 0, -2), (3, 0, -2), (3, 0, 4), (-3, 0, 4)]
     scene = workspace / "gray-card.gsa"
-    write_fixture(scene, 4, gray_vertices(positions), (0, 2, 1, 0, 3, 2), target_height=0)
+    write_gray_card(scene)
     measurements = []
     targets = []
     for hour in ("12", "8", "0"):
@@ -175,7 +183,7 @@ def verify_photometry(pilot, workspace):
     if not (abs(targets[0] - expected_noon_ev) <= 0.4 and targets[0] > targets[1] > targets[2] and
             -8 < targets[2] < 6 and night_gray == 0):
         raise RuntimeError(f"Unexpected exposure targets: {targets}, expected noon EV100 {expected_noon_ev}")
-    verify_night_meter(pilot, workspace, positions)
+    verify_night_meter(pilot, workspace)
 
 
 def main():

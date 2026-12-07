@@ -3,6 +3,7 @@
 
 import argparse
 import ctypes as c
+import math
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from vulkan_atmosphere import HEIGHT, WIDTH, exposure_report, render, write_gray_card, write_night_meter
 
 
 class ClientMessage(c.Structure):
@@ -84,6 +87,7 @@ class X11:
 
 
 PRESENTED = re.compile(r"Presented swapchain (\d+) for drawable (\d+) x (\d+)")
+METER_REPORT = re.compile(r"^HDR luminance [^\n]+\nHDR histogram(?: \d+){64}\n", re.M)
 
 
 def await_result(get, detail, app, log):
@@ -237,6 +241,42 @@ def check_sky_update(command, workspace, env, display, x11):
         stop(app)
 
 
+def check_exposure_meter(pilot, scene, env, display, x11, hour, resize):
+    workspace = scene.parent
+    command = [pilot, "--scene-pack", scene, "--width", str(WIDTH), "--height", str(HEIGHT),
+               "--hour", hour, "--time-scale", "0", "--measure-exposure"]
+    log = workspace / "window-meter.log"
+    app = start_window(command, workspace, env, log)
+
+    def compare_meter(sequence, width, height):
+        def report():
+            matches = METER_REPORT.findall(log.read_text())
+            return matches[sequence] if len(matches) > sequence else None
+
+        measured = await_result(report, "Missing GPU exposure report", app, log)
+        _, reference = render(pilot, scene, hour, "--measure-exposure", width=width, height=height)
+        gpu_luminance, gpu_ev, gpu_bins = exposure_report(measured, width, height)
+        cpu_luminance, cpu_ev, cpu_bins = exposure_report(reference, width, height)
+        if gpu_bins != cpu_bins or abs(gpu_ev - cpu_ev) > 0.001 or not math.isclose(
+                gpu_luminance, cpu_luminance, rel_tol=0.001):
+            raise RuntimeError(f"Exposure meter mismatch at {hour} h, {width}x{height}: "
+                               f"GPU {gpu_ev} EV {gpu_bins}, CPU {cpu_ev} EV {cpu_bins}")
+        print(f"GPU and CPU HDR meters agree at {hour} h, {width}x{height}: "
+              f"{sum(gpu_bins)} samples, EV100 {gpu_ev:g}.")
+
+    try:
+        window = await_result(lambda: x11.find_pilot(display), "SDL window did not appear", app, log)
+        compare_meter(0, WIDTH, HEIGHT)
+        if resize:
+            width, height = WIDTH + 3, HEIGHT + 5
+            x11.resize(display, window, width, height)
+            x11.sync(display, 0)
+            compare_meter(1, width, height)
+        check_close(x11, display, window, app, log)
+    finally:
+        stop(app)
+
+
 def exercise(args, workspace, display_name, x11, display):
     env = dict(os.environ, DISPLAY=display_name, SDL_VIDEODRIVER="x11")
     pack = workspace / "tide-gauge.gsa"
@@ -245,6 +285,13 @@ def exercise(args, workspace, display_name, x11, display):
     for hour in ("12", "16.65", "0"):
         check_frozen_sky(command, workspace, env, display, x11, hour)
     check_sky_update(command, workspace, env, display, x11)
+    gray = workspace / "gray-card.gsa"
+    write_gray_card(gray)
+    check_exposure_meter(args.pilot, gray, env, display, x11, "12", resize=True)
+    check_exposure_meter(args.pilot, gray, env, display, x11, "0", resize=False)
+    night = workspace / "night-meter.gsa"
+    write_night_meter(night)
+    check_exposure_meter(args.pilot, night, env, display, x11, "0", resize=False)
 
 
 def main():

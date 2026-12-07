@@ -126,15 +126,15 @@ int main(int argc, char** argv)
         if (options.help)
         {
             std::cout << "Usage: world_pilot [--scene-pack path.gsa] [--fps 15..240] [--hour H] [--time-scale 0..3600]\n"
-                "       [--window | --output path.ppm [--measure-exposure]] [--width 64..3840 --height 64..2160]\n"
+                "       [--window | --output path.ppm] [--measure-exposure] [--width 64..3840 --height 64..2160]\n"
                 "H is a decimal solar hour from 0 up to 24. Time scale 0 freezes the sun.\n"
                 "Without --window or --output, run a one-second headless scene smoke check.\n";
             return 0;
         }
         if (options.window && !options.output.empty())
             throw std::invalid_argument("Choose either --window or --output");
-        if (options.measure_exposure && options.output.empty())
-            throw std::invalid_argument("--measure-exposure requires an offscreen --output");
+        if (options.measure_exposure && !options.window && options.output.empty())
+            throw std::invalid_argument("--measure-exposure requires --window or --output");
 
 #if !defined(GAME_SA_WITH_VULKAN)
         if (!options.output.empty())
@@ -149,7 +149,8 @@ int main(int argc, char** argv)
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
         if (options.window)
         {
-            game_sa::run_pilot_window(scene, options.size, options.hour, options.time_scale, GAME_SA_SHADER_DIRECTORY);
+            game_sa::run_pilot_window(scene, options.size, options.hour, options.time_scale,
+                GAME_SA_SHADER_DIRECTORY, options.measure_exposure);
             return 0;
         }
 #endif
@@ -172,14 +173,7 @@ int main(int argc, char** argv)
                 GAME_SA_SHADER_DIRECTORY, options.output, options.measure_exposure);
             std::cout << "Vulkan " << preview.device << ": wrote " << options.output.string() << '\n';
             if (const auto& exposure = preview.exposure)
-            {
-                std::cout << "HDR luminance " << exposure->luminance_cd_m2 << " cd/m^2, target EV100 "
-                    << exposure->target_ev100 << '\n';
-                std::cout << "HDR histogram";
-                for (auto count : exposure->histogram)
-                    std::cout << ' ' << count;
-                std::cout << '\n';
-            }
+                std::cout << *exposure;
         }
 #endif
         return 0;

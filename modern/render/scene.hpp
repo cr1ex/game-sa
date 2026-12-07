@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "render/exposure_constants.h"
+
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -49,7 +51,7 @@ inline constexpr double pilot_pre_exposure = 1.0 / (1.2 * (1u << pilot_exposure_
 
 constexpr double linear_srgb_luminance(double red, double green, double blue)
 {
-    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    return GAME_SA_LUMA_RED * red + GAME_SA_LUMA_GREEN * green + GAME_SA_LUMA_BLUE * blue;
 }
 
 struct alignas(16) FrameConstants
