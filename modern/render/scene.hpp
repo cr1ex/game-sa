@@ -45,6 +45,12 @@ struct RenderSize
 };
 
 inline constexpr unsigned pilot_exposure_ev100 = 15;
+inline constexpr double pilot_pre_exposure = 1.0 / (1.2 * (1u << pilot_exposure_ev100));
+
+constexpr double linear_srgb_luminance(double red, double green, double blue)
+{
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
 
 struct alignas(16) FrameConstants
 {

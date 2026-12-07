@@ -44,8 +44,8 @@ public:
     PilotRenderer& operator=(const PilotRenderer&) = delete;
     ~PilotRenderer();
 
-    std::string run(const Scene& scene, const FrameConstants& frame,
-        const std::filesystem::path& shader_directory, const std::filesystem::path& output);
+    VulkanPreview run(const Scene& scene, const FrameConstants& frame, const std::filesystem::path& shader_directory,
+        const std::filesystem::path& output, bool measure_exposure);
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
     void start_window(const Scene& scene, const std::filesystem::path& shader_directory,
         std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface);
@@ -66,7 +66,7 @@ private:
     void record_scene(const FrameConstants& frame);
     void capture(const FrameConstants& frame);
     void submit(const VkSemaphoreSubmitInfo* wait = nullptr, const VkSemaphoreSubmitInfo* signal = nullptr);
-    void write_output(const std::filesystem::path& output) const;
+    std::optional<ExposureMeasurement> write_output(const std::filesystem::path& output, bool measure_exposure) const;
 
     RenderSize size_;
     VkInstance instance_ = VK_NULL_HANDLE;
@@ -562,7 +562,53 @@ unsigned char to_ppm_channel(std::uint16_t half)
     return static_cast<unsigned char>(std::lround(255 * std::clamp(srgb, 0.f, 1.f)));
 }
 
-void PilotRenderer::write_output(const std::filesystem::path& output) const
+ExposureMeasurement meter_hdr(std::span<const std::uint16_t> hdr, RenderSize size)
+{
+    constexpr double min_log_luminance = -12.0;
+    constexpr double bin_width = 0.5;
+    constexpr double min_ev100 = -8.0;
+    constexpr double max_ev100 = 20.0;
+
+    ExposureMeasurement result;
+    const auto left = size.width / 4;
+    const auto top = size.height / 4;
+    const auto right = size.width - left;
+    const auto bottom = size.height - top;
+    const double min_luminance = std::exp2(min_log_luminance);
+    for (auto y = top; y < bottom; ++y)
+    {
+        for (auto x = left; x < right; ++x)
+        {
+            const std::size_t offset = 4 * (static_cast<std::size_t>(y) * size.width + x);
+            const double hdr_luminance = linear_srgb_luminance(std::max(half_to_float(hdr[offset]), 0.f),
+                std::max(half_to_float(hdr[offset + 1]), 0.f), std::max(half_to_float(hdr[offset + 2]), 0.f));
+            const double luminance = std::max(hdr_luminance / pilot_pre_exposure, min_luminance);
+            const auto bin = static_cast<std::size_t>((std::log2(luminance) - min_log_luminance) / bin_width);
+            ++result.histogram[std::min(bin, result.histogram.size() - 1)];
+        }
+    }
+
+    const auto samples = (right - left) * (bottom - top);
+    const auto trim = samples / 10;
+    const auto last = samples - trim;
+    std::uint32_t cumulative = 0;
+    double sum = 0.0;
+    for (std::size_t bin = 0; bin < result.histogram.size(); ++bin)
+    {
+        const auto begin = std::clamp(cumulative, trim, last);
+        cumulative += result.histogram[bin];
+        const auto end = std::clamp(cumulative, trim, last);
+        sum += (end - begin) * (min_log_luminance + (bin + 0.5) * bin_width);
+    }
+    const double log_luminance = sum / (samples - 2 * trim);
+    result.luminance_cd_m2 = std::exp2(log_luminance);
+    // EV100 = log2(luminance * 100 / K) with a reflected-light calibration constant K of 12.5.
+    result.target_ev100 = std::clamp(log_luminance + 3.0, min_ev100, max_ev100);
+    return result;
+}
+
+std::optional<ExposureMeasurement> PilotRenderer::write_output(const std::filesystem::path& output,
+    bool measure_exposure) const
 {
     const std::size_t pixels = static_cast<std::size_t>(size_.width) * size_.height;
     std::vector<std::uint16_t> hdr(pixels * 4);
@@ -571,6 +617,10 @@ void PilotRenderer::write_output(const std::filesystem::path& output) const
     check(vkMapMemory(device_, readback_.memory, 0, bytes, 0, &mapped), "vkMapMemory (readback)");
     std::memcpy(hdr.data(), mapped, static_cast<std::size_t>(bytes));
     vkUnmapMemory(device_, readback_.memory);
+
+    std::optional<ExposureMeasurement> exposure;
+    if (measure_exposure)
+        exposure = meter_hdr(hdr, size_);
 
     std::vector<unsigned char> rgb(pixels * 3);
     for (std::size_t i = 0; i < pixels; ++i)
@@ -585,10 +635,11 @@ void PilotRenderer::write_output(const std::filesystem::path& output) const
     file.close();
     if (!file)
         throw std::runtime_error("Could not write preview: " + output.string());
+    return exposure;
 }
 
-std::string PilotRenderer::run(const Scene& scene, const FrameConstants& frame,
-    const std::filesystem::path& shader_directory, const std::filesystem::path& output)
+VulkanPreview PilotRenderer::run(const Scene& scene, const FrameConstants& frame,
+    const std::filesystem::path& shader_directory, const std::filesystem::path& output, bool measure_exposure)
 {
     create_instance({});
     create_device();
@@ -598,8 +649,7 @@ std::string PilotRenderer::run(const Scene& scene, const FrameConstants& frame,
     vulkan::create_host_buffer(physical_, device_, readback_, readback_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     initialize_scene(scene, shader_directory);
     capture(frame);
-    write_output(output);
-    return device_name();
+    return {device_name(), write_output(output, measure_exposure)};
 }
 
 void PilotRenderer::upload_scene(const Scene& scene)
@@ -710,10 +760,10 @@ bool PilotRenderer::draw_window(const Camera& camera, RenderSize requested_size,
 #endif
 }
 
-std::string render_vulkan_preview(const Scene& scene, const FrameConstants& frame, RenderSize size,
-    const std::filesystem::path& shader_directory, const std::filesystem::path& output)
+VulkanPreview render_vulkan_preview(const Scene& scene, const FrameConstants& frame, RenderSize size,
+    const std::filesystem::path& shader_directory, const std::filesystem::path& output, bool measure_exposure)
 {
-    return PilotRenderer(size).run(scene, frame, shader_directory, output);
+    return PilotRenderer(size).run(scene, frame, shader_directory, output, measure_exposure);
 }
 
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)

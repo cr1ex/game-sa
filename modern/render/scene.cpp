@@ -13,7 +13,6 @@ namespace
 {
 // Direct normal illuminance at the top of the atmosphere in the pilot's neutral daylight model.
 constexpr double solar_illuminance_toa_lux = 127'500.0;
-constexpr double pre_exposure = 1.0 / (1.2 * (1u << pilot_exposure_ev100));
 
 struct Material
 {
@@ -156,7 +155,7 @@ FrameConstants make_camera_frame(const Camera& camera, RenderSize size, double l
         vector_and_scalar(right, static_cast<float>(size.height) / static_cast<float>(size.width)),
         vector_and_scalar(up, 1.0f / std::tan(camera.vertical_fov_degrees * pi / 360.0f)),
         vector_and_scalar(forward, 0),
-        vector_and_scalar(sun, static_cast<float>(solar_illuminance_toa_lux * pre_exposure)),
+        vector_and_scalar(sun, static_cast<float>(solar_illuminance_toa_lux * pilot_pre_exposure)),
         vector_and_scalar(sunlight, 0),
     };
 }
@@ -164,8 +163,7 @@ FrameConstants make_camera_frame(const Camera& camera, RenderSize size, double l
 SolarIlluminance measure_solar_illuminance(const FrameConstants& frame)
 {
     const auto& transmission = frame.sun_transmission;
-    const double photopic_transmission = 0.2126 * transmission[0] + 0.7152 * transmission[1] +
-        0.0722 * transmission[2];
+    const double photopic_transmission = linear_srgb_luminance(transmission[0], transmission[1], transmission[2]);
     const double direct_normal_lux = solar_illuminance_toa_lux * photopic_transmission;
     const double upward_projection = std::max(frame.sun_direction_and_intensity[1], 0.f);
     return {direct_normal_lux, direct_normal_lux * upward_projection};

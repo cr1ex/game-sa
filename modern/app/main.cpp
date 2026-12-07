@@ -28,6 +28,7 @@ struct Options
     std::filesystem::path scene_pack;
     std::filesystem::path output;
     bool window = false;
+    bool measure_exposure = false;
     bool help = false;
 };
 
@@ -64,6 +65,11 @@ Options parse_options(int count, char** args)
         if (flag == "--window")
         {
             result.window = true;
+            continue;
+        }
+        if (flag == "--measure-exposure")
+        {
+            result.measure_exposure = true;
             continue;
         }
 
@@ -120,13 +126,15 @@ int main(int argc, char** argv)
         if (options.help)
         {
             std::cout << "Usage: world_pilot [--scene-pack path.gsa] [--fps 15..240] [--hour H] [--time-scale 0..3600]\n"
-                "       [--window | --output path.ppm] [--width 64..3840 --height 64..2160]\n"
+                "       [--window | --output path.ppm [--measure-exposure]] [--width 64..3840 --height 64..2160]\n"
                 "H is a decimal solar hour from 0 up to 24. Time scale 0 freezes the sun.\n"
                 "Without --window or --output, run a one-second headless scene smoke check.\n";
             return 0;
         }
         if (options.window && !options.output.empty())
             throw std::invalid_argument("Choose either --window or --output");
+        if (options.measure_exposure && options.output.empty())
+            throw std::invalid_argument("--measure-exposure requires an offscreen --output");
 
 #if !defined(GAME_SA_WITH_VULKAN)
         if (!options.output.empty())
@@ -160,9 +168,18 @@ int main(int argc, char** argv)
 #if defined(GAME_SA_WITH_VULKAN)
         if (!options.output.empty())
         {
-            const auto device = game_sa::render_vulkan_preview(scene, frame, options.size,
-                GAME_SA_SHADER_DIRECTORY, options.output);
-            std::cout << "Vulkan " << device << ": wrote " << options.output.string() << '\n';
+            const auto preview = game_sa::render_vulkan_preview(scene, frame, options.size,
+                GAME_SA_SHADER_DIRECTORY, options.output, options.measure_exposure);
+            std::cout << "Vulkan " << preview.device << ": wrote " << options.output.string() << '\n';
+            if (const auto& exposure = preview.exposure)
+            {
+                std::cout << "HDR luminance " << exposure->luminance_cd_m2 << " cd/m^2, target EV100 "
+                    << exposure->target_ev100 << '\n';
+                std::cout << "HDR histogram";
+                for (auto count : exposure->histogram)
+                    std::cout << ' ' << count;
+                std::cout << '\n';
+            }
         }
 #endif
         return 0;

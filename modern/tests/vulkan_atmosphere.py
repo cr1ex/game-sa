@@ -12,6 +12,7 @@ import zlib
 
 
 WIDTH, HEIGHT, FOV = 480, 270, 44
+PRE_EXPOSURE = 1 / (1.2 * 2 ** 15)
 
 
 def write_fixture(path, height, vertices, indices, target_height=None):
@@ -25,10 +26,10 @@ def write_fixture(path, height, vertices, indices, target_height=None):
     path.write_bytes(header + payload)
 
 
-def render(pilot, scene, hour):
+def render(pilot, scene, hour, *flags):
     output = scene.with_name(f"{scene.stem}-{hour}.ppm")
     result = subprocess.run([pilot, "--scene-pack", scene, "--width", str(WIDTH),
-                             "--height", str(HEIGHT), "--hour", hour, "--time-scale", "0", "--output", output],
+                             "--height", str(HEIGHT), "--hour", hour, "--time-scale", "0", "--output", output, *flags],
                             cwd=scene.parent, capture_output=True, text=True, timeout=15)
     log = result.stdout + result.stderr
     if result.returncode or re.search(r"validation error|VUID-|SYNC-HAZARD|ERROR / SPEC", log, re.I):
@@ -101,31 +102,80 @@ def pre_exposed_luminance(rgb):
     return sum(value * weight for value, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
 
 
+def exposure_report(log):
+    target = re.search(r"^HDR luminance (\S+) cd/m\^2, target EV100 (\S+)$", log, re.M)
+    histogram = re.search(r"^HDR histogram((?: \d+)+)$", log, re.M)
+    if not (target and histogram):
+        raise RuntimeError(f"Missing HDR exposure report\n{log}")
+    bins = tuple(map(int, histogram[1].split()))
+    samples = (WIDTH - 2 * (WIDTH // 4)) * (HEIGHT - 2 * (HEIGHT // 4))
+    if len(bins) != 64 or sum(bins) != samples:
+        raise RuntimeError(f"Unexpected HDR histogram coverage: {bins}")
+    luminance, ev100 = map(float, target.groups())
+    return luminance, ev100, bins
+
+
+def gray_vertices(positions, reflectance=0.18, emissive_luminance=0.0):
+    emissive = emissive_luminance * PRE_EXPOSURE
+    return [(*position, 0, 1, 0, reflectance, reflectance, reflectance, 1, 0, emissive, emissive, emissive)
+            for position in positions]
+
+
+def verify_night_meter(pilot, workspace, positions):
+    # At midnight a 3.2 cd/m² card remains representable in FP16 and quantizes to black in the 8-bit preview.
+    # A bright patch occupies less than the upper 10% trimmed from the histogram.
+    highlight = [(0.25, 0.001, 0.85), (0.55, 0.001, 0.85),
+                 (0.55, 0.001, 1.15), (0.25, 0.001, 1.15)]
+    vertices = gray_vertices(positions, 0.0, 3.2) + gray_vertices(highlight, 0.0, 1_000.0)
+    scene = workspace / "night-meter.gsa"
+    write_fixture(scene, 4, vertices, (0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6), target_height=0)
+    image, log = render(pilot, scene, "0", "--measure-exposure")
+    luminance, ev100, bins = exposure_report(log)
+    # 3.2 lies in bin 27 centered at log2(L) = 1.75. Its calibrated exposure is 1.75 + 3.
+    bright = sum(bins[28:])
+    if not (0 < bright < sum(bins) / 10 and bins[27] == sum(bins) - bright and
+            math.isclose(luminance, 2 ** 1.75, abs_tol=0.001) and math.isclose(ev100, 4.75, abs_tol=0.01) and
+            pixel(image, WIDTH // 2, HEIGHT // 2) == (0, 0, 0)):
+        raise RuntimeError(f"Night HDR metering or highlight trimming failed: {luminance}, EV100 {ev100}, {bins}")
+    print(f"Night card in HDR: {luminance:g} cd/m², target EV100 {ev100:g}, trimmed {bright} highlight samples.")
+
+
 def verify_photometry(pilot, workspace):
     # A close horizontal card and a near-normal view keep distance haze and grazing glints small.
     positions = [(-3, 0, -2), (3, 0, -2), (3, 0, 4), (-3, 0, 4)]
-    vertices = [(*position, 0, 1, 0, 0.18, 0.18, 0.18, 1, 0, 0, 0, 0) for position in positions]
     scene = workspace / "gray-card.gsa"
-    write_fixture(scene, 4, vertices, (0, 2, 1, 0, 3, 2), target_height=0)
+    write_fixture(scene, 4, gray_vertices(positions), (0, 2, 1, 0, 3, 2), target_height=0)
     measurements = []
+    targets = []
     for hour in ("12", "8", "0"):
-        image, log = render(pilot, scene, hour)
+        image, log = render(pilot, scene, hour, "--measure-exposure")
+        if hour == "12" and image != render(pilot, scene, hour)[0]:
+            raise RuntimeError("Exposure metering changed the fixed-exposure capture")
         match = re.search(
             r"Direct solar illuminance at camera height (\S+) lx normal, (\S+) lx horizontal, EV100 15\b", log)
         if not match:
             raise RuntimeError(f"Missing fixed-exposure photometry at {hour}\n{log}")
         normal_lux, horizontal_lux = map(float, match.groups())
         gray = pixel(image, WIDTH // 2, HEIGHT // 2)
+        luminance, ev100, _ = exposure_report(log)
+        targets.append(ev100)
         measurements.append((normal_lux, horizontal_lux, pre_exposed_luminance(gray)))
         print(f"Gray card at {hour} h: {gray} sRGB, {normal_lux:g} lx normal, {horizontal_lux:g} lx horizontal.")
+        print(f"HDR meter at {hour} h: {luminance:g} cd/m², target EV100 {ev100:g}.")
     (noon_normal, noon_lux, noon_gray), (low_normal, low_lux, low_gray), (night_normal, night_lux, night_gray) = measurements
     if not (noon_normal > low_normal > night_normal == 0 and noon_lux > low_lux > night_lux == 0):
         raise RuntimeError(f"Unexpected direct solar illuminance: {measurements}")
     # Lambertian direct luminance with the dielectric Fresnel factor and the fixed exposure.
     # The rendered card adds the GGX specular term and the diffuse sky.
-    direct_gray = 0.18 * 0.96 * noon_lux / (math.pi * 1.2 * 2 ** 15)
+    direct_gray = 0.18 * 0.96 * noon_lux * PRE_EXPOSURE / math.pi
     if not (0.9 * direct_gray < noon_gray < 2.5 * direct_gray and noon_gray > low_gray > night_gray):
         raise RuntimeError(f"Unexpected pre-exposed gray card luminance: {measurements}, direct term {direct_gray}")
+    # Check the noon estimate independently against the inverse tone curve at the center of the card.
+    expected_noon_ev = math.log2(8 * noon_gray / PRE_EXPOSURE)
+    if not (abs(targets[0] - expected_noon_ev) <= 0.4 and targets[0] > targets[1] > targets[2] and
+            -8 < targets[2] < 6 and night_gray == 0):
+        raise RuntimeError(f"Unexpected exposure targets: {targets}, expected noon EV100 {expected_noon_ev}")
+    verify_night_meter(pilot, workspace, positions)
 
 
 def main():

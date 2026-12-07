@@ -52,6 +52,19 @@ a flat neutral 18% card at noon, low sun and midnight and print the measured pix
 ctest --test-dir build/modern-vulkan -R modern_vulkan_atmosphere -V
 ```
 
+### Meter an HDR capture
+
+```sh
+build/modern-vulkan/world_pilot --hour 12 --time-scale 0 --output noon.ppm --measure-exposure
+```
+
+The offscreen meter reads the existing RGBA16F capture on the CPU before tone mapping and divides out
+the fixed pre-exposure. It samples the central half of each image dimension. The 64 histogram counts
+cover log₂ luminance in cd/m² from −12 to 20 in half-stop bins, with darker and brighter samples
+included in the end bins. The meter drops the lowest and highest 10% of samples and uses the
+remaining bin centers to estimate geometric mean luminance. It reports a target
+`EV100 = log2(luminance × 100 / 12.5)` limited to −8 through 20. The PPM uses the fixed EV100 15.
+
 ## Present in a desktop window
 
 Install an SDL 3.2 development package and configure an optional window build. The window uses the same scene and
