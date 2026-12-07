@@ -5,6 +5,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -26,10 +27,12 @@ public:
     using CreateSurface = std::function<VkSurfaceKHR(VkInstance)>;
 
     VulkanWindowRenderer(const Scene& scene, const std::filesystem::path& shader_directory,
-        std::span<const char* const> instance_extensions, const CreateSurface& create_surface, bool measure_exposure);
+        std::span<const char* const> instance_extensions, const CreateSurface& create_surface,
+        bool measure_exposure, bool auto_exposure);
     ~VulkanWindowRenderer();
 
-    VulkanWindowFrame draw(const Camera& camera, RenderSize requested_size, double solar_hour);
+    VulkanWindowFrame draw(const Camera& camera, RenderSize requested_size, double solar_hour,
+        std::chrono::nanoseconds visible_time);
     std::string device_name() const;
     std::uint32_t swapchain_generation() const;
 

@@ -3,6 +3,7 @@
 #include "rhi/vulkan/common.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstring>
 
 namespace game_sa::vulkan
@@ -13,6 +14,7 @@ struct MeterSettings
 {
     MeteringRegion region;
     float inverse_pre_exposure;
+    float elapsed_seconds;
 };
 
 struct MeterResult
@@ -20,10 +22,12 @@ struct MeterResult
     std::array<std::uint32_t, GAME_SA_HDR_BINS> histogram;
     float luminance;
     float ev100;
+    float applied_ev100;
 };
 
-static_assert(sizeof(MeterSettings) == 20);
-static_assert(sizeof(MeterResult) == 264);
+static_assert(sizeof(MeterSettings) == 24);
+static_assert(sizeof(MeterResult) == 268);
+static_assert(offsetof(MeterResult, applied_ev100) == 264);
 constexpr std::uint32_t group_size = GAME_SA_HDR_METER_GROUP_SIZE;
 static_assert(group_size * group_size == GAME_SA_HDR_BINS);
 
@@ -77,6 +81,9 @@ void ExposurePass::create(VkPhysicalDevice physical, const std::filesystem::path
 {
     create_host_buffer(physical, device_, result_, sizeof(MeterResult),
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    MeterResult initial{};
+    initial.applied_ev100 = pilot_exposure_ev100;
+    upload_bytes(device_, result_, &initial, sizeof(initial));
 
     constexpr std::array bindings{
         VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -135,15 +142,15 @@ void ExposurePass::set_hdr_source(VkImageView view)
     vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
 }
 
-void ExposurePass::record(VkCommandBuffer command, RenderSize size) const
+void ExposurePass::record(VkCommandBuffer command, RenderSize size, float elapsed_seconds, bool readback) const
 {
     constexpr auto compute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     constexpr auto read_write = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-    vkCmdFillBuffer(command, result_.handle, 0, sizeof(MeterResult), 0);
+    vkCmdFillBuffer(command, result_.handle, 0, sizeof(MeterResult::histogram), 0);
     buffer_barrier(command, result_.handle, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
         compute, read_write);
 
-    const MeterSettings settings{metering_region(size), static_cast<float>(1.0 / pilot_pre_exposure)};
+    const MeterSettings settings{metering_region(size), static_cast<float>(1.0 / pilot_pre_exposure), elapsed_seconds};
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, histogram_);
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set_, 0, nullptr);
     vkCmdPushConstants(command, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(settings), &settings);
@@ -153,9 +160,13 @@ void ExposurePass::record(VkCommandBuffer command, RenderSize size) const
 
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, reduce_);
     vkCmdDispatch(command, 1, 1, 1);
+    // The next frame reads the previous EV in compute. This frame also reads it during tone mapping.
+    const auto stages = compute | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+        (readback ? VK_PIPELINE_STAGE_2_HOST_BIT : VK_PIPELINE_STAGE_2_NONE);
+    const auto accesses = VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+        (readback ? VK_ACCESS_2_HOST_READ_BIT : VK_ACCESS_2_NONE);
     buffer_barrier(command, result_.handle, compute | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
-        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
-        VK_ACCESS_2_HOST_READ_BIT);
+        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, stages, accesses);
 }
 
 ExposureMeasurement ExposurePass::read() const
@@ -165,6 +176,6 @@ ExposureMeasurement ExposurePass::read() const
     check(vkMapMemory(device_, result_.memory, 0, sizeof(result), 0, &mapped), "vkMapMemory (exposure)");
     std::memcpy(&result, mapped, sizeof(result));
     vkUnmapMemory(device_, result_.memory);
-    return {result.histogram, result.luminance, result.ev100};
+    return {result.histogram, result.luminance, result.ev100, result.applied_ev100};
 }
 }

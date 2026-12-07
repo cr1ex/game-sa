@@ -16,7 +16,7 @@ std::optional<VkSurfaceFormatKHR> choose_present_format(VkPhysicalDevice physica
 class Swapchain
 {
 public:
-    explicit Swapchain(VkDevice device) : device_(device) {}
+    Swapchain(VkDevice device, VkBuffer exposure) : device_(device), exposure_(exposure) {}
     Swapchain(const Swapchain&) = delete;
     Swapchain& operator=(const Swapchain&) = delete;
     ~Swapchain();
@@ -42,6 +42,7 @@ private:
     };
 
     VkDevice device_;
+    VkBuffer exposure_;
     VkSwapchainKHR handle_ = VK_NULL_HANDLE;
     VkExtent2D extent_{};
     VkFormat format_ = VK_FORMAT_UNDEFINED;

@@ -144,23 +144,40 @@ void Swapchain::set_hdr_source(VkImageView view, const std::filesystem::path& sh
 {
     if (!hdr_set_)
     {
-        const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        constexpr std::array bindings{
+            VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        };
         auto layout = structure<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
-        layout.bindingCount = 1;
-        layout.pBindings = &binding;
+        layout.bindingCount = exposure_ ? 2 : 1;
+        layout.pBindings = bindings.data();
         check(vkCreateDescriptorSetLayout(device_, &layout, nullptr, &set_layout_), "vkCreateDescriptorSetLayout (present)");
 
-        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1};
+        constexpr std::array sizes{
+            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1},
+            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
+        };
         auto pool = structure<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
         pool.maxSets = 1;
-        pool.poolSizeCount = 1;
-        pool.pPoolSizes = &size;
+        pool.poolSizeCount = layout.bindingCount;
+        pool.pPoolSizes = sizes.data();
         check(vkCreateDescriptorPool(device_, &pool, nullptr, &pool_), "vkCreateDescriptorPool (present)");
         auto allocate = structure<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
         allocate.descriptorPool = pool_;
         allocate.descriptorSetCount = 1;
         allocate.pSetLayouts = &set_layout_;
         check(vkAllocateDescriptorSets(device_, &allocate, &hdr_set_), "vkAllocateDescriptorSets (present)");
+        if (exposure_)
+        {
+            const VkDescriptorBufferInfo buffer{exposure_, 0, VK_WHOLE_SIZE};
+            auto write = structure<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+            write.dstSet = hdr_set_;
+            write.dstBinding = 1;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            write.pBufferInfo = &buffer;
+            vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+        }
 
         const VkPushConstantRange gamma{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(std::uint32_t)};
         auto pipeline_layout = structure<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
@@ -170,7 +187,8 @@ void Swapchain::set_hdr_source(VkImageView view, const std::filesystem::path& sh
         pipeline_layout.pPushConstantRanges = &gamma;
         check(vkCreatePipelineLayout(device_, &pipeline_layout, nullptr, &pipeline_layout_), "vkCreatePipelineLayout (present)");
         vertex_shader_ = load_shader(device_, shader_directory / "tonemap.vert.spv");
-        fragment_shader_ = load_shader(device_, shader_directory / "tonemap.frag.spv");
+        fragment_shader_ = load_shader(device_, shader_directory /
+            (exposure_ ? "tonemap-auto.frag.spv" : "tonemap.frag.spv"));
     }
     if (pipeline_format_ != format_)
         create_tonemap_pipeline();
@@ -188,7 +206,8 @@ void Swapchain::create_tonemap_pipeline()
 {
     vkDestroyPipeline(device_, pipeline_, nullptr);
     pipeline_ = VK_NULL_HANDLE;
-    pipeline_ = create_fullscreen_pipeline(device_, vertex_shader_, fragment_shader_, "PSMain", pipeline_layout_, format_);
+    pipeline_ = create_fullscreen_pipeline(device_, vertex_shader_, fragment_shader_, exposure_ ? "PSAuto" : "PSMain",
+        pipeline_layout_, format_);
     pipeline_format_ = format_;
 }
 

@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "../render/exposure_constants.h"
+#include "exposure_result.hlsli"
+#include "../render/exposure_adaptation.h"
 
 [[vk::binding(0, 0)]] Texture2D<float4> hdrColor;
-
-struct MeterResult
-{
-    uint histogram[GAME_SA_HDR_BINS];
-    float luminance;
-    float ev100;
-};
 
 [[vk::binding(1, 0)]] RWStructuredBuffer<MeterResult> meterResult;
 
@@ -17,6 +11,7 @@ struct MeterSettings
     uint2 origin;
     uint2 extent;
     float inversePreExposure;
+    float elapsedSeconds;
 };
 
 [[vk::push_constant]] ConstantBuffer<MeterSettings> settings;
@@ -60,5 +55,7 @@ void CSReduce()
     }
     float logLuminance = sum / (samples - 2 * trim);
     meterResult[0].luminance = exp2(logLuminance);
-    meterResult[0].ev100 = clamp(logLuminance + GAME_SA_HDR_EV100_OFFSET, GAME_SA_HDR_MIN_EV100, GAME_SA_HDR_MAX_EV100);
+    float target = clamp(logLuminance + GAME_SA_HDR_EV100_OFFSET, GAME_SA_HDR_MIN_EV100, GAME_SA_HDR_MAX_EV100);
+    meterResult[0].ev100 = target;
+    meterResult[0].appliedEv100 = adapt_exposure(meterResult[0].appliedEv100, target, settings.elapsedSeconds);
 }

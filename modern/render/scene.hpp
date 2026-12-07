@@ -46,7 +46,7 @@ struct RenderSize
     std::uint32_t height;
 };
 
-inline constexpr unsigned pilot_exposure_ev100 = 15;
+inline constexpr unsigned pilot_exposure_ev100 = GAME_SA_REFERENCE_EV100;
 inline constexpr double pilot_pre_exposure = 1.0 / (1.2 * (1u << pilot_exposure_ev100));
 
 constexpr double linear_srgb_luminance(double red, double green, double blue)

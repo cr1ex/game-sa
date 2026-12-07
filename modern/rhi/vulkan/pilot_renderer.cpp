@@ -51,8 +51,9 @@ public:
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
     void start_window(const Scene& scene, const std::filesystem::path& shader_directory,
         std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface,
-        bool measure_exposure);
-    VulkanWindowFrame draw_window(const Camera& camera, RenderSize requested_size, double solar_hour);
+        bool measure_exposure, bool auto_exposure);
+    VulkanWindowFrame draw_window(const Camera& camera, RenderSize requested_size, double solar_hour,
+        std::chrono::nanoseconds visible_time);
     std::uint32_t swapchain_generation() const { return swapchain_generation_; }
 #endif
     std::string device_name() const;
@@ -103,7 +104,10 @@ private:
     std::filesystem::path shader_directory_;
     std::unique_ptr<vulkan::Swapchain> swapchain_;
     std::unique_ptr<vulkan::ExposurePass> exposure_meter_;
-    std::uint32_t measured_generation_ = 0;
+    std::chrono::nanoseconds exposure_time_{};
+    std::uint32_t reported_generation_ = 0;
+    bool auto_exposure_ = false;
+    bool measure_exposure_ = false;
     bool exposure_pending_ = false;
 #endif
 };
@@ -116,8 +120,8 @@ PilotRenderer::~PilotRenderer()
             vkDeviceWaitIdle(device_);
 
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
-        exposure_meter_.reset();
         swapchain_.reset();
+        exposure_meter_.reset();
         vkDestroySemaphore(device_, image_ready_, nullptr);
 #endif
         vkDestroyFence(device_, fence_, nullptr);
@@ -692,26 +696,30 @@ std::string PilotRenderer::device_name() const
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
 void PilotRenderer::start_window(const Scene& scene, const std::filesystem::path& shader_directory,
     std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface,
-    bool measure_exposure)
+    bool measure_exposure, bool auto_exposure)
 {
     create_instance(extensions);
     surface_ = create_surface(instance_);
     if (!surface_)
         throw std::runtime_error("Vulkan platform did not create a surface");
-    create_device(measure_exposure);
+    measure_exposure_ = measure_exposure;
+    auto_exposure_ = auto_exposure;
+    create_device(measure_exposure || auto_exposure);
     initialize_scene(scene, shader_directory);
     const auto semaphore = structure<VkSemaphoreCreateInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
     check(vkCreateSemaphore(device_, &semaphore, nullptr, &image_ready_), "vkCreateSemaphore (acquire)");
     shader_directory_ = shader_directory;
-    swapchain_ = std::make_unique<vulkan::Swapchain>(device_);
-    if (measure_exposure)
+    if (measure_exposure || auto_exposure)
     {
         exposure_meter_ = std::make_unique<vulkan::ExposurePass>(device_);
         exposure_meter_->create(physical_, shader_directory);
     }
+    swapchain_ = std::make_unique<vulkan::Swapchain>(device_,
+        auto_exposure ? exposure_meter_->result_buffer() : VK_NULL_HANDLE);
 }
 
-VulkanWindowFrame PilotRenderer::draw_window(const Camera& camera, RenderSize requested_size, double solar_hour)
+VulkanWindowFrame PilotRenderer::draw_window(const Camera& camera, RenderSize requested_size, double solar_hour,
+    std::chrono::nanoseconds visible_time)
 {
     VulkanWindowFrame frame;
     if (requested_size.width == 0 || requested_size.height == 0)
@@ -759,7 +767,8 @@ VulkanWindowFrame PilotRenderer::draw_window(const Camera& camera, RenderSize re
 
     begin_frame_commands();
     record_scene(make_camera_frame(camera, size_, solar_hour));
-    const bool measure = exposure_meter_ && measured_generation_ != swapchain_generation_;
+    const bool report = measure_exposure_ && reported_generation_ != swapchain_generation_;
+    const bool measure = auto_exposure_ || report;
     const auto readers = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
         (measure ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE);
     const auto to_read = image_transition(color_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -770,7 +779,11 @@ VulkanWindowFrame PilotRenderer::draw_window(const Camera& camera, RenderSize re
     dependency.pImageMemoryBarriers = &to_read;
     vkCmdPipelineBarrier2(command_, &dependency);
     if (measure)
-        exposure_meter_->record(command_, size_);
+    {
+        const float elapsed = auto_exposure_ ?
+            std::chrono::duration<float>(visible_time - exposure_time_).count() : 0.f;
+        exposure_meter_->record(command_, size_, elapsed, report);
+    }
     swapchain_->record(command_, image);
 
     auto ready = structure<VkSemaphoreSubmitInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO);
@@ -781,9 +794,11 @@ VulkanWindowFrame PilotRenderer::draw_window(const Camera& camera, RenderSize re
     done.semaphore = swapchain_->render_finished(image);
     done.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     submit(&ready, &done);
-    if (measure)
+    if (auto_exposure_)
+        exposure_time_ = visible_time;
+    if (report)
     {
-        measured_generation_ = swapchain_generation_;
+        reported_generation_ = swapchain_generation_;
         exposure_pending_ = true;
     }
 
@@ -803,7 +818,7 @@ std::ostream& operator<<(std::ostream& stream, const ExposureMeasurement& measur
         << measurement.target_ev100 << "\nHDR histogram";
     for (auto count : measurement.histogram)
         stream << ' ' << count;
-    return stream << '\n';
+    return stream << "\nHDR applied EV100 " << measurement.applied_ev100 << '\n';
 }
 
 VulkanPreview render_vulkan_preview(const Scene& scene, const FrameConstants& frame, RenderSize size,
@@ -819,17 +834,20 @@ struct VulkanWindowRenderer::Impl
 };
 
 VulkanWindowRenderer::VulkanWindowRenderer(const Scene& scene, const std::filesystem::path& shader_directory,
-    std::span<const char* const> instance_extensions, const CreateSurface& create_surface, bool measure_exposure)
+    std::span<const char* const> instance_extensions, const CreateSurface& create_surface,
+    bool measure_exposure, bool auto_exposure)
     : impl_(std::make_unique<Impl>())
 {
-    impl_->renderer.start_window(scene, shader_directory, instance_extensions, create_surface, measure_exposure);
+    impl_->renderer.start_window(scene, shader_directory, instance_extensions, create_surface, measure_exposure,
+        auto_exposure);
 }
 
 VulkanWindowRenderer::~VulkanWindowRenderer() = default;
 
-VulkanWindowFrame VulkanWindowRenderer::draw(const Camera& camera, RenderSize requested_size, double solar_hour)
+VulkanWindowFrame VulkanWindowRenderer::draw(const Camera& camera, RenderSize requested_size, double solar_hour,
+    std::chrono::nanoseconds visible_time)
 {
-    return impl_->renderer.draw_window(camera, requested_size, solar_hour);
+    return impl_->renderer.draw_window(camera, requested_size, solar_hour, visible_time);
 }
 
 std::string VulkanWindowRenderer::device_name() const

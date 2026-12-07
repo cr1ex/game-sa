@@ -17,6 +17,7 @@ struct ExposureMeasurement
     std::array<std::uint32_t, GAME_SA_HDR_BINS> histogram{};
     double luminance_cd_m2{};
     double target_ev100{};
+    double applied_ev100{pilot_exposure_ev100};
 };
 
 std::ostream& operator<<(std::ostream& stream, const ExposureMeasurement& measurement);

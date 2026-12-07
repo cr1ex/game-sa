@@ -87,7 +87,7 @@ class X11:
 
 
 PRESENTED = re.compile(r"Presented swapchain (\d+) for drawable (\d+) x (\d+)")
-METER_REPORT = re.compile(r"^HDR luminance [^\n]+\nHDR histogram(?: \d+){64}\n", re.M)
+METER_REPORT = re.compile(r"^HDR luminance [^\n]+\nHDR histogram(?: \d+){64}\nHDR applied EV100 \S+\n", re.M)
 
 
 def await_result(get, detail, app, log):
@@ -261,6 +261,8 @@ def check_exposure_meter(pilot, scene, env, display, x11, hour, resize):
                 gpu_luminance, cpu_luminance, rel_tol=0.001):
             raise RuntimeError(f"Exposure meter mismatch at {hour} h, {width}x{height}: "
                                f"GPU {gpu_ev} EV {gpu_bins}, CPU {cpu_ev} EV {cpu_bins}")
+        if not measured.endswith("HDR applied EV100 15\n"):
+            raise RuntimeError(f"Meter-only mode changed the fixed exposure\n{measured}")
         print(f"GPU and CPU HDR meters agree at {hour} h, {width}x{height}: "
               f"{sum(gpu_bins)} samples, EV100 {gpu_ev:g}.")
 
@@ -277,6 +279,52 @@ def check_exposure_meter(pilot, scene, env, display, x11, hour, resize):
         stop(app)
 
 
+def check_adaptive_sunset(pilot, scene, env, display, x11):
+    workspace = scene.parent
+    command = [pilot, "--scene-pack", scene, "--width", str(WIDTH), "--height", str(HEIGHT),
+               "--hour", "15", "--time-scale", "3600", "--auto-exposure", "--measure-exposure"]
+    log = workspace / "adaptive-exposure.log"
+    app = start_window(command, workspace, env, log)
+
+    def meter(sequence, width, height):
+        def report():
+            matches = METER_REPORT.findall(log.read_text())
+            return matches[sequence] if len(matches) > sequence else None
+        measured = await_result(report, "Missing adaptive exposure report", app, log)
+        _, target, _ = exposure_report(measured, width, height)
+        applied = float(measured.splitlines()[-1].rsplit(" ", 1)[1])
+        return target, applied
+
+    try:
+        window = await_result(lambda: x11.find_pilot(display), "SDL window did not appear", app, log)
+        day_target, day_applied = meter(0, WIDTH, HEIGHT)
+        # Let solar time pass the sunset. Resizing requests the next diagnostic sample.
+        time.sleep(7)
+        width, height = WIDTH + 3, HEIGHT + 5
+        x11.resize(display, window, width, height)
+        x11.sync(display, 0)
+        night_target, night_applied = meter(1, width, height)
+        if not (day_applied > day_target + 0.5 and night_target < day_target - 3 and
+                night_target + 0.1 < night_applied < day_applied - 2):
+            raise RuntimeError(f"Adaptive EV100 did not track the sunset smoothly\n{log.read_text()}")
+
+        image = x11.get_image(display, window, width // 2, height // 2, 1, 1, c.c_ulong(-1), 2)
+        if not image:
+            raise RuntimeError("Could not sample the adaptive night frame")
+        try:
+            texel = x11.pixel(image, 0, 0)
+        finally:
+            x11.destroy_image(image)
+        peak = max((texel >> shift) & 255 for shift in (16, 8, 0))
+        if peak < 12:
+            raise RuntimeError(f"Tone mapping did not apply the adaptive exposure: center channel {peak}/255")
+        check_close(x11, display, window, app, log)
+        print(f"Adaptive EV100 {day_applied:g} to {night_applied:g} across sunset "
+              f"(target {day_target:g} to {night_target:g}, night center channel {peak}/255).")
+    finally:
+        stop(app)
+
+
 def exercise(args, workspace, display_name, x11, display):
     env = dict(os.environ, DISPLAY=display_name, SDL_VIDEODRIVER="x11")
     pack = workspace / "tide-gauge.gsa"
@@ -287,6 +335,7 @@ def exercise(args, workspace, display_name, x11, display):
     check_sky_update(command, workspace, env, display, x11)
     gray = workspace / "gray-card.gsa"
     write_gray_card(gray)
+    check_adaptive_sunset(args.pilot, gray, env, display, x11)
     check_exposure_meter(args.pilot, gray, env, display, x11, "12", resize=True)
     check_exposure_meter(args.pilot, gray, env, display, x11, "0", resize=False)
     night = workspace / "night-meter.gsa"

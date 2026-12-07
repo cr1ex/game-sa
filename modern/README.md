@@ -67,9 +67,22 @@ remaining bin centers to estimate geometric mean luminance. It reports a target
 
 Use `--measure-exposure` with `--window` to run the equivalent histogram and reduction as compute passes
 on the window's HDR image before tone mapping. The diagnostic records the first frame of each swapchain
-generation and reads back the 264-byte result after the existing frame fence. For a frozen comparison
+generation and reads back the 268-byte result after the existing frame fence. For a frozen comparison
 with an offscreen capture, use the same dimensions, scene and hour with `--time-scale 0`.
-Window presentation still uses the reference EV100 15.
+Meter-only presentation uses the reference EV100 15.
+
+### Adapt exposure in the window
+
+```sh
+build/modern-window/world_pilot --window --auto-exposure --hour 15 --time-scale 3600
+```
+
+Auto exposure starts at EV100 15 and smooths the GPU meter's target in EV units. The time constant
+is 0.6 s when the scene brightens and 2.0 s when it darkens. The step uses elapsed visible time in
+seconds, independent of the solar time scale. The GPU retains the applied EV across swapchain
+recreation. Tone mapping scales the pre-exposed HDR image by `2^(15 - applied EV100)`.
+Add `--measure-exposure` to report the target and applied EV on the first completed frame of
+each swapchain generation.
 
 ## Present in a desktop window
 

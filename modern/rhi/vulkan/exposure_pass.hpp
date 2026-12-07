@@ -16,7 +16,8 @@ public:
 
     void create(VkPhysicalDevice physical, const std::filesystem::path& shader_directory);
     void set_hdr_source(VkImageView view);
-    void record(VkCommandBuffer command, RenderSize size) const;
+    void record(VkCommandBuffer command, RenderSize size, float elapsed_seconds, bool readback) const;
+    VkBuffer result_buffer() const { return result_.handle; }
     ExposureMeasurement read() const;
 
 private:
