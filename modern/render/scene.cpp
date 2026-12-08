@@ -48,6 +48,14 @@ double dot(Vec3 a, Vec3 b)
     return static_cast<double>(a.x) * b.x + static_cast<double>(a.y) * b.y + static_cast<double>(a.z) * b.z;
 }
 
+double furthest_along(const SceneBounds& bounds, Vec3 axis)
+{
+    const Vec3 extreme{axis.x >= 0 ? bounds.upper.x : bounds.lower.x,
+        axis.y >= 0 ? bounds.upper.y : bounds.lower.y,
+        axis.z >= 0 ? bounds.upper.z : bounds.lower.z};
+    return dot(extreme, axis);
+}
+
 void quad(Scene& scene, const std::array<Vec3, 4>& points, Vec3 normal, Material material)
 {
     const auto base = static_cast<std::uint32_t>(scene.vertices.size());
@@ -176,7 +184,28 @@ SolarIlluminance measure_solar_illuminance(const FrameConstants& frame)
     return {direct_normal_lux, direct_normal_lux * upward_projection};
 }
 
-SunShadowCascades make_sun_shadow_cascades(const Scene& scene, const FrameConstants& frame)
+SceneBounds scene_bounds(const Scene& scene)
+{
+    constexpr float infinity = std::numeric_limits<float>::infinity();
+    SceneBounds bounds{{infinity, infinity, infinity}, {-infinity, -infinity, -infinity}};
+    for (const auto& vertex : scene.vertices)
+    {
+        const auto point = vertex.position;
+        bounds.lower = {std::min(bounds.lower.x, point.x), std::min(bounds.lower.y, point.y),
+            std::min(bounds.lower.z, point.z)};
+        bounds.upper = {std::max(bounds.upper.x, point.x), std::max(bounds.upper.y, point.y),
+            std::max(bounds.upper.z, point.z)};
+    }
+    return bounds;
+}
+
+bool has_direct_sunlight(const FrameConstants& frame)
+{
+    const auto& transmission = frame.sun_transmission;
+    return transmission[0] > 0 || transmission[1] > 0 || transmission[2] > 0;
+}
+
+SunShadowCascades make_sun_shadow_cascades(const SceneBounds& bounds, const FrameConstants& frame)
 {
     constexpr double range = 100.0;
     constexpr double split_weight = 0.7;
@@ -196,15 +225,8 @@ SunShadowCascades make_sun_shadow_cascades(const Scene& scene, const FrameConsta
     const Vec3 reference_up = std::abs(sun.y) < 0.98f ? Vec3{0,1,0} : Vec3{1,0,0};
     const Vec3 right = normalize(cross(reference_up, sun));
     const Vec3 down = cross(right, sun);
-    constexpr double infinity = std::numeric_limits<double>::infinity();
-    double scene_low = infinity;
-    double scene_high = -infinity;
-    for (const auto& vertex : scene.vertices)
-    {
-        const double depth = dot(vertex.position, sun);
-        scene_low = std::min(scene_low, depth);
-        scene_high = std::max(scene_high, depth);
-    }
+    const double scene_low = -furthest_along(bounds, multiply(sun, -1));
+    const double scene_high = furthest_along(bounds, sun);
 
     const auto row = [](Vec3 axis, double scale, double offset) {
         auto result = vector_and_scalar(multiply(axis, static_cast<float>(scale)), static_cast<float>(offset));

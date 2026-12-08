@@ -73,6 +73,7 @@ struct alignas(16) SunShadowProjection
     std::array<float, 4> x;
     std::array<float, 4> y;
     std::array<float, 4> depth;
+    bool operator==(const SunShadowProjection&) const = default;
 };
 
 static_assert(sizeof(SunShadowProjection) == 48);
@@ -82,9 +83,16 @@ struct alignas(16) SunShadowCascades
     std::array<SunShadowProjection, GAME_SA_SUN_SHADOW_CASCADES> projections;
     // Camera-space distances in meters: overlap start, split, fade start, shadow range.
     std::array<float, 4> view_depths;
+    bool operator==(const SunShadowCascades&) const = default;
 };
 
 static_assert(sizeof(SunShadowCascades) == 112);
+
+struct SceneBounds
+{
+    Vec3 lower;
+    Vec3 upper;
+};
 
 struct SolarIlluminance
 {
@@ -94,6 +102,8 @@ struct SolarIlluminance
 
 Scene make_calibration_scene();
 FrameConstants make_camera_frame(const Camera& camera, RenderSize size, double local_solar_hour);
-SunShadowCascades make_sun_shadow_cascades(const Scene& scene, const FrameConstants& frame);
+SceneBounds scene_bounds(const Scene& scene);
+bool has_direct_sunlight(const FrameConstants& frame);
+SunShadowCascades make_sun_shadow_cascades(const SceneBounds& bounds, const FrameConstants& frame);
 SolarIlluminance measure_solar_illuminance(const FrameConstants& frame);
 }

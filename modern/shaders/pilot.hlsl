@@ -128,5 +128,6 @@ float4 PSMain(Surface surface) : SV_Target0
 
 float4 PSShadowed(Surface surface) : SV_Target0
 {
-    return shadeSurface(surface, sunVisibility(surface.position));
+    float directVisibility = any(frame.sunTransmission.xyz > 0) ? sunVisibility(surface.position) : 1.0;
+    return shadeSurface(surface, directVisibility);
 }

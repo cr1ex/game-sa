@@ -28,7 +28,7 @@ public:
 
     VulkanWindowRenderer(const Scene& scene, const std::filesystem::path& shader_directory,
         std::span<const char* const> instance_extensions, const CreateSurface& create_surface,
-        bool measure_exposure, bool auto_exposure);
+        bool measure_exposure, bool auto_exposure, bool sun_shadows);
     ~VulkanWindowRenderer();
 
     VulkanWindowFrame draw(const Camera& camera, RenderSize requested_size, double solar_hour,

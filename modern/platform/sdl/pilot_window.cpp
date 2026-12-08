@@ -40,7 +40,7 @@ public:
 }
 
 void run_pilot_window(const Scene& scene, RenderSize size, double initial_hour, unsigned time_scale,
-    const std::filesystem::path& shader_directory, bool measure_exposure, bool auto_exposure)
+    const std::filesystem::path& shader_directory, bool measure_exposure, bool auto_exposure, bool sun_shadows)
 {
     const VideoSession video;
     const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window{
@@ -59,7 +59,7 @@ void run_pilot_window(const Scene& scene, RenderSize size, double initial_hour, 
         if (!SDL_Vulkan_CreateSurface(window.get(), instance, nullptr, &surface))
             throw sdl_error("SDL_Vulkan_CreateSurface");
         return surface;
-    }, measure_exposure, auto_exposure);
+    }, measure_exposure, auto_exposure, sun_shadows);
     std::cout << "Vulkan " << renderer.device_name() << " (SDL3 " << SDL_GetCurrentVideoDriver() << ")\n" << std::flush;
 
     using Clock = std::chrono::steady_clock;

@@ -56,17 +56,18 @@ ctest --test-dir build/modern-vulkan -R modern_vulkan_atmosphere -V
 
 ```sh
 build/modern-vulkan/world_pilot --hour 12 --time-scale 0 --sun-shadows --output noon-shadowed.ppm
+build/modern-window/world_pilot --window --hour 12 --time-scale 600 --sun-shadows
 ```
 
-The offscreen capture fits two orthographic cascades to camera ranges of approximately 0.1–17.23 m and
+Both modes fit two orthographic cascades to camera ranges of approximately 0.1–17.23 m and
 15.52–100 m. Each camera slice fits inside a sphere whose projected center is snapped to the texel
 grid. The depth range includes scene casters outside the camera view. A depth-only pass writes two
 1024 × 1024 tiles in a reversed-Z D32 atlas.
 
-The material shader applies a 2 × 2 percentage-closer filter to the direct solar term at EV100 15.
-It blends the cascades across their overlap and fades shadowing at the far end of the range. Diffuse sky
-illumination and emissive materials keep their own contributions. The pass runs when direct sunlight
-reaches the scene.
+The material shader applies a 2 × 2 percentage-closer filter to the direct solar term. It blends the
+cascades across their overlap and fades shadowing at the far end of the range. Both modes default to EV100 15. Diffuse sky
+illumination and emissive materials keep their own contributions. The window retains the atlas across
+swapchain recreation, redraws it when the fitted projections change and skips caster draws after sunset.
 
 ### Meter an HDR capture
 
@@ -120,6 +121,8 @@ one, zero freezes the sun, and 600 advances ten solar minutes per simulation sec
 On Linux with SDL built for X11, Xvfb and Python 3.8+, reconfigure with `-DGAME_SA_TEST_VULKAN_X11=ON`.
 `ctest --test-dir build/modern-window --output-on-failure` compares presented pixels to day, twilight and night
 captures and exercises 100 resizes, hiding, restoring, closing and lookup updates during accelerated sunset.
+With `--sun-shadows` it also checks agreement at EV100 15 after resizing and follows a shadow across two receivers
+as the sun moves.
 The offscreen atmosphere test checks the solar disc, diffuse twilight and haze over distance. Run with the Vulkan
 validation layer and synchronization validation enabled for GPU synchronization checks.
 

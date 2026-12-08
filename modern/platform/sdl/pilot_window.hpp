@@ -8,5 +8,5 @@
 namespace game_sa
 {
 void run_pilot_window(const Scene& scene, RenderSize size, double initial_hour, unsigned time_scale,
-    const std::filesystem::path& shader_directory, bool measure_exposure, bool auto_exposure);
+    const std::filesystem::path& shader_directory, bool measure_exposure, bool auto_exposure, bool sun_shadows);
 }

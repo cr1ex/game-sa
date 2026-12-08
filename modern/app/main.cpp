@@ -138,7 +138,7 @@ int main(int argc, char** argv)
         if (options.help)
         {
             std::cout << "Usage: world_pilot [--scene-pack path.gsa] [--fps 15..240] [--hour H] [--time-scale 0..3600]\n"
-                "       [--window [--auto-exposure] | --output path.ppm [--sun-shadows]] [--measure-exposure]\n"
+                "       [--window [--auto-exposure] | --output path.ppm] [--sun-shadows] [--measure-exposure]\n"
                 "       [--width 64..3840 --height 64..2160]\n"
                 "H is a decimal solar hour from 0 up to 24. Time scale 0 freezes the sun.\n"
                 "Without --window or --output, run a one-second headless scene smoke check.\n";
@@ -150,8 +150,8 @@ int main(int argc, char** argv)
             throw std::invalid_argument("--measure-exposure requires --window or --output");
         if (options.auto_exposure && !options.window)
             throw std::invalid_argument("--auto-exposure requires --window");
-        if (options.sun_shadows && options.output.empty())
-            throw std::invalid_argument("--sun-shadows requires an offscreen --output");
+        if (options.sun_shadows && !options.window && options.output.empty())
+            throw std::invalid_argument("--sun-shadows requires --window or --output");
 
 #if !defined(GAME_SA_WITH_VULKAN)
         if (!options.output.empty())
@@ -167,7 +167,7 @@ int main(int argc, char** argv)
         if (options.window)
         {
             game_sa::run_pilot_window(scene, options.size, options.hour, options.time_scale,
-                GAME_SA_SHADER_DIRECTORY, options.measure_exposure, options.auto_exposure);
+                GAME_SA_SHADER_DIRECTORY, options.measure_exposure, options.auto_exposure, options.sun_shadows);
             return 0;
         }
 #endif

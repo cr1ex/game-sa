@@ -52,7 +52,7 @@ public:
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
     void start_window(const Scene& scene, const std::filesystem::path& shader_directory,
         std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface,
-        bool measure_exposure, bool auto_exposure);
+        bool measure_exposure, bool auto_exposure, bool sun_shadows);
     VulkanWindowFrame draw_window(const Camera& camera, RenderSize requested_size, double solar_hour,
         std::chrono::nanoseconds visible_time);
     std::uint32_t swapchain_generation() const { return swapchain_generation_; }
@@ -65,7 +65,7 @@ private:
     void create_frame_targets(VkImageUsageFlags color_usage);
     void create_pipeline(const std::filesystem::path& shader_directory);
     void upload_scene(const Scene& scene);
-    void initialize_scene(const Scene& scene, const std::filesystem::path& shader_directory);
+    void initialize_scene(const Scene& scene, const std::filesystem::path& shader_directory, bool sun_shadows);
     void create_frame_commands();
     void begin_frame_commands();
     void record_scene(const FrameConstants& frame);
@@ -288,10 +288,12 @@ void PilotRenderer::create_device(bool require_compute, bool require_sampleable_
         best_rank = device_rank(properties.deviceType);
     }
 
+    if (!physical_ && require_sampleable_depth)
+        throw std::runtime_error(require_compute ?
+            "HDR metering and sun shadows require Vulkan 1.3 with graphics, compute and sampled D32_SFLOAT depth" :
+            "Sun shadows require a Vulkan 1.3 graphics device with sampled D32_SFLOAT depth");
     if (!physical_ && require_compute)
         throw std::runtime_error("HDR metering requires a Vulkan 1.3 graphics queue with compute support");
-    if (!physical_ && require_sampleable_depth)
-        throw std::runtime_error("Sun shadows require a Vulkan 1.3 graphics device with sampled D32_SFLOAT depth");
     if (!physical_)
         throw std::runtime_error(surface_ ?
             "No Vulkan 1.3 device with graphics, presentation and the pilot color/depth formats" :
@@ -387,6 +389,8 @@ void PilotRenderer::begin_frame_commands()
 
 void PilotRenderer::record_scene(const FrameConstants& frame)
 {
+    if (sun_shadow_)
+        sun_shadow_->record(command_, vertices_.handle, indices_.handle, index_count_, frame);
     atmosphere_->record_lookup_updates(command_, frame);
     const std::array barriers{
         image_transition(color_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -438,8 +442,6 @@ void PilotRenderer::record_scene(const FrameConstants& frame)
 void PilotRenderer::capture(const FrameConstants& frame)
 {
     begin_frame_commands();
-    if (sun_shadow_)
-        sun_shadow_->record(command_, vertices_.handle, indices_.handle, index_count_);
     record_scene(frame);
     const auto to_copy = image_transition(color_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -588,20 +590,14 @@ VulkanPreview PilotRenderer::run(const Scene& scene, const FrameConstants& frame
     const std::filesystem::path& shader_directory, const std::filesystem::path& output, bool measure_exposure,
     bool sun_shadows)
 {
-    const bool shadowed = sun_shadows &&
-        std::any_of(frame.sun_transmission.begin(), frame.sun_transmission.begin() + 3, [](float value) { return value > 0; });
+    const bool shadowed = sun_shadows && has_direct_sunlight(frame);
     create_instance({});
     create_device(false, shadowed);
     create_frame_targets(VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-    if (shadowed)
-    {
-        sun_shadow_ = std::make_unique<vulkan::SunShadowPass>(device_);
-        sun_shadow_->create(physical_, depth_format, scene, frame, shader_directory);
-    }
 
     const auto readback_bytes = static_cast<VkDeviceSize>(size_.width) * size_.height * 4 * sizeof(std::uint16_t);
     vulkan::create_host_buffer(physical_, device_, readback_, readback_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    initialize_scene(scene, shader_directory);
+    initialize_scene(scene, shader_directory, shadowed);
     capture(frame);
     return {device_name(), write_output(output, measure_exposure)};
 }
@@ -617,10 +613,16 @@ void PilotRenderer::upload_scene(const Scene& scene)
     index_count_ = static_cast<std::uint32_t>(scene.indices.size());
 }
 
-void PilotRenderer::initialize_scene(const Scene& scene, const std::filesystem::path& shader_directory)
+void PilotRenderer::initialize_scene(const Scene& scene, const std::filesystem::path& shader_directory,
+    bool sun_shadows)
 {
     upload_scene(scene);
     create_frame_commands();
+    if (sun_shadows)
+    {
+        sun_shadow_ = std::make_unique<vulkan::SunShadowPass>(device_);
+        sun_shadow_->create(physical_, depth_format, scene, shader_directory);
+    }
     atmosphere_ = std::make_unique<vulkan::AtmospherePass>(device_);
     atmosphere_->create(physical_, shader_directory, color_format, depth_format);
     create_pipeline(shader_directory);
@@ -643,7 +645,7 @@ std::string PilotRenderer::device_name() const
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
 void PilotRenderer::start_window(const Scene& scene, const std::filesystem::path& shader_directory,
     std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface,
-    bool measure_exposure, bool auto_exposure)
+    bool measure_exposure, bool auto_exposure, bool sun_shadows)
 {
     create_instance(extensions);
     surface_ = create_surface(instance_);
@@ -651,8 +653,8 @@ void PilotRenderer::start_window(const Scene& scene, const std::filesystem::path
         throw std::runtime_error("Vulkan platform did not create a surface");
     measure_exposure_ = measure_exposure;
     auto_exposure_ = auto_exposure;
-    create_device(measure_exposure || auto_exposure);
-    initialize_scene(scene, shader_directory);
+    create_device(measure_exposure || auto_exposure, sun_shadows);
+    initialize_scene(scene, shader_directory, sun_shadows);
     const auto semaphore = structure<VkSemaphoreCreateInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
     check(vkCreateSemaphore(device_, &semaphore, nullptr, &image_ready_), "vkCreateSemaphore (acquire)");
     shader_directory_ = shader_directory;
@@ -783,11 +785,11 @@ struct VulkanWindowRenderer::Impl
 
 VulkanWindowRenderer::VulkanWindowRenderer(const Scene& scene, const std::filesystem::path& shader_directory,
     std::span<const char* const> instance_extensions, const CreateSurface& create_surface,
-    bool measure_exposure, bool auto_exposure)
+    bool measure_exposure, bool auto_exposure, bool sun_shadows)
     : impl_(std::make_unique<Impl>())
 {
     impl_->renderer.start_window(scene, shader_directory, instance_extensions, create_surface, measure_exposure,
-        auto_exposure);
+        auto_exposure, sun_shadows);
 }
 
 VulkanWindowRenderer::~VulkanWindowRenderer() = default;

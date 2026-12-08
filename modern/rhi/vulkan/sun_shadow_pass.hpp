@@ -5,6 +5,7 @@
 #include "rhi/vulkan/resources.hpp"
 
 #include <filesystem>
+#include <optional>
 
 namespace game_sa::vulkan
 {
@@ -17,14 +18,17 @@ public:
     ~SunShadowPass();
 
     void create(VkPhysicalDevice physical, VkFormat depth_format, const Scene& scene,
-        const FrameConstants& frame, const std::filesystem::path& shader_directory);
-    void record(VkCommandBuffer command, VkBuffer vertices, VkBuffer indices, std::uint32_t index_count) const;
+        const std::filesystem::path& shader_directory);
+    void record(VkCommandBuffer command, VkBuffer vertices, VkBuffer indices, std::uint32_t index_count,
+        const FrameConstants& frame);
     VkDescriptorSetLayout descriptor_layout() const { return set_layout_; }
     VkDescriptorSet descriptors() const { return descriptors_; }
 
 private:
     VkDevice device_;
-    SunShadowCascades cascades_{};
+    SceneBounds bounds_{};
+    std::optional<SunShadowCascades> cascades_;
+    bool depth_ready_ = false;
     Image depth_;
     Buffer projection_buffer_;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;

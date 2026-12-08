@@ -67,7 +67,7 @@ bool covers_slices_and_casters()
         for (const auto caster : casters)
             scene.vertices.push_back({caster, {0, 1, 0}, {0.18f, 0.18f, 0.18f}, 1, 0});
 
-        const auto cascades = game_sa::make_sun_shadow_cascades(scene, frame);
+        const auto cascades = game_sa::make_sun_shadow_cascades(game_sa::scene_bounds(scene), frame);
         const auto [overlap, split, fade, range] = cascades.view_depths;
         if (!(std::abs(split - 17.2286f) < 0.0001f && overlap < split && split < fade && fade < range && range == 100))
             return false;
@@ -92,10 +92,10 @@ bool covers_slices_and_casters()
 
 bool snaps_to_texels()
 {
-    const auto scene = game_sa::make_calibration_scene();
+    const auto bounds = game_sa::scene_bounds(game_sa::make_calibration_scene());
     constexpr game_sa::RenderSize size{1280, 720};
     const auto projection = [&](const game_sa::Camera& camera) {
-        return game_sa::make_sun_shadow_cascades(scene, game_sa::make_camera_frame(camera, size, 12.0)).projections;
+        return game_sa::make_sun_shadow_cascades(bounds, game_sa::make_camera_frame(camera, size, 12.0)).projections;
     };
     const auto centered = projection({{0, 4, 0}, {0, 4, 1}, 44.f});
     const float texel_step = 2.f / GAME_SA_SUN_SHADOW_TILE_SIZE;

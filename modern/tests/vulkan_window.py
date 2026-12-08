@@ -14,6 +14,7 @@ import tempfile
 import time
 
 from vulkan_atmosphere import HEIGHT, WIDTH, exposure_report, render, write_gray_card, write_night_meter
+from vulkan_sun_shadows import write_shadow_scene
 
 
 class ClientMessage(c.Structure):
@@ -157,13 +158,19 @@ def check_close(x11, display, window, app, log):
         raise RuntimeError(f"Vulkan presentation failed (exit {status})\n{output}")
 
 
-def check_frozen_sky(command, workspace, env, display, x11, hour):
+def check_frozen_presentation(command, workspace, env, display, x11, hour, resizes=0):
     command = [*command, "--hour", hour, "--time-scale", "0"]
     preview = workspace / "reference.ppm"
-    subprocess.run([*command, "--output", preview], cwd=workspace, env=env, check=True, timeout=15)
-    reference = read_preview(preview, 480, 270)
+
+    def capture(width, height):
+        subprocess.run([*command, "--width", str(width), "--height", str(height), "--output", preview],
+                       cwd=workspace, env=env, check=True, timeout=15)
+        return read_preview(preview, width, height)
+
+    reference = capture(480, 270)
     log = workspace / "presentation.log"
     app = start_window(command, workspace, env, log)
+    label = " with sun shadows" if "--sun-shadows" in command else ""
 
     def latest_drawable():
         draws = PRESENTED.findall(log.read_text())
@@ -181,11 +188,11 @@ def check_frozen_sky(command, workspace, env, display, x11, hour):
         x11.sync(display, 0)
         difference = await_result(lambda: compare_window(x11, display, window, reference, 480, 270),
                                   "Presented pixels disagree with the offscreen capture", app, log)
-        print(f"GPU presentation at {hour} h agrees with offscreen capture, mean error {difference:.4f}/255")
-        if hour != "12":
+        print(f"GPU presentation{label} at {hour} h agrees with offscreen capture, mean error {difference:.4f}/255")
+        if not resizes:
             check_close(x11, display, window, app, log)
             return
-        for i in range(100):
+        for i in range(resizes):
             width, height = (440, 265) if i % 2 == 0 else (510, 280)
             x11.resize(display, window, width, height)
             x11.sync(display, 0)
@@ -201,9 +208,12 @@ def check_frozen_sky(command, workspace, env, display, x11, hour):
         x11.show(display, window)
         x11.sync(display, 0)
         expect_drawable(490, 300, generation)
+        restored_reference = capture(490, 300)
+        difference = await_result(lambda: compare_window(x11, display, window, restored_reference, 490, 300),
+                                  "Restored pixels disagree with the resized offscreen capture", app, log)
 
         check_close(x11, display, window, app, log)
-        print("100 resizes, hide, restore and clean window close passed")
+        print(f"{resizes} resizes, hide and restore{label} passed, mean error {difference:.4f}/255")
     finally:
         stop(app)
 
@@ -237,6 +247,36 @@ def check_sky_update(command, workspace, env, display, x11):
         later = await_result(darkened, "Sky lookup did not update across sunset", app, log)
         check_close(x11, display, window, app, log)
         print(f"Presented sky updated across the accelerated sunset ({initial:.1f} to {later:.1f}).")
+    finally:
+        stop(app)
+
+
+def check_shadow_motion(command, workspace, env, display, x11):
+    log = workspace / "moving-shadow.log"
+    app = start_window([*command, "--hour", "12", "--time-scale", "1800"], workspace, env, log)
+    try:
+        await_result(lambda: PRESENTED.search(log.read_text()), "No initial shadow frame", app, log)
+        window = await_result(lambda: x11.find_pilot(display), "SDL window did not appear", app, log)
+
+        def sample_shadow(left_is_lit):
+            # Sample two receivers from the same presented frame. The caster crosses them as the sun moves.
+            left, center = 170, 240
+            image = x11.get_image(display, window, left, 135, center - left + 1, 1, c.c_ulong(-1), 2)
+            if not image:
+                return None
+            try:
+                texels = (x11.pixel(image, offset, 0) for offset in (0, center - left))
+                left_level, center_level = (sum((texel >> shift) & 255 for shift in (16, 8, 0)) for texel in texels)
+            finally:
+                x11.destroy_image(image)
+            contrast = left_level - center_level
+            if (contrast if left_is_lit else -contrast) >= 40:
+                return left_level, center_level
+
+        initial = await_result(lambda: sample_shadow(True), "No initial solar shadow on the center receiver", app, log)
+        later = await_result(lambda: sample_shadow(False), "Solar shadow did not move to the left receiver", app, log)
+        check_close(x11, display, window, app, log)
+        print(f"Solar shadow moved from center to left, RGB sums (left, center) {initial} to {later}")
     finally:
         stop(app)
 
@@ -331,8 +371,14 @@ def exercise(args, workspace, display_name, x11, display):
     subprocess.run([sys.executable, args.cooker, args.model, pack], cwd=workspace, check=True, timeout=10)
     command = [args.pilot, "--scene-pack", pack, "--width", "480", "--height", "270"]
     for hour in ("12", "16.65", "0"):
-        check_frozen_sky(command, workspace, env, display, x11, hour)
+        check_frozen_presentation(command, workspace, env, display, x11, hour, resizes=100 if hour == "12" else 0)
     check_sky_update(command, workspace, env, display, x11)
+    check_frozen_presentation([*command, "--sun-shadows"], workspace, env, display, x11, "0")
+    shadow = workspace / "window-shadow.gsa"
+    write_shadow_scene(shadow, 6)
+    shadow_command = [args.pilot, "--scene-pack", shadow, "--width", "480", "--height", "270", "--sun-shadows"]
+    check_frozen_presentation(shadow_command, workspace, env, display, x11, "12", resizes=4)
+    check_shadow_motion(shadow_command, workspace, env, display, x11)
     gray = workspace / "gray-card.gsa"
     write_gray_card(gray)
     check_adaptive_sunset(args.pilot, gray, env, display, x11)
