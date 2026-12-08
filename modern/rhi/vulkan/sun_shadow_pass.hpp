@@ -24,7 +24,7 @@ public:
 
 private:
     VkDevice device_;
-    SunShadowProjection projection_{};
+    SunShadowCascades cascades_{};
     Image depth_;
     Buffer projection_buffer_;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "render/exposure_constants.h"
+#include "render/sun_shadow_constants.h"
 
 #include <array>
 #include <cstdint>
@@ -76,6 +77,15 @@ struct alignas(16) SunShadowProjection
 
 static_assert(sizeof(SunShadowProjection) == 48);
 
+struct alignas(16) SunShadowCascades
+{
+    std::array<SunShadowProjection, GAME_SA_SUN_SHADOW_CASCADES> projections;
+    // Camera-space distances in meters: overlap start, split, fade start, shadow range.
+    std::array<float, 4> view_depths;
+};
+
+static_assert(sizeof(SunShadowCascades) == 112);
+
 struct SolarIlluminance
 {
     double direct_normal_lux;
@@ -84,7 +94,6 @@ struct SolarIlluminance
 
 Scene make_calibration_scene();
 FrameConstants make_camera_frame(const Camera& camera, RenderSize size, double local_solar_hour);
-SunShadowProjection make_sun_shadow_projection(const Scene& scene, const FrameConstants& frame,
-    std::uint32_t resolution);
+SunShadowCascades make_sun_shadow_cascades(const Scene& scene, const FrameConstants& frame);
 SolarIlluminance measure_solar_illuminance(const FrameConstants& frame);
 }

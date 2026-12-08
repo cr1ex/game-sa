@@ -176,46 +176,70 @@ SolarIlluminance measure_solar_illuminance(const FrameConstants& frame)
     return {direct_normal_lux, direct_normal_lux * upward_projection};
 }
 
-SunShadowProjection make_sun_shadow_projection(const Scene& scene, const FrameConstants& frame,
-    std::uint32_t resolution)
+SunShadowCascades make_sun_shadow_cascades(const Scene& scene, const FrameConstants& frame)
 {
+    constexpr double range = 100.0;
+    constexpr double split_weight = 0.7;
+    constexpr double overlap = 0.1;
+    constexpr double tile_size = GAME_SA_SUN_SHADOW_TILE_SIZE;
+    const double near = frame.eye_and_near[3];
+    const double split = std::lerp(0.5 * (near + range), std::sqrt(near * range), split_weight);
+    const double overlap_start = std::lerp(split, near, overlap);
+    const double fade_start = std::lerp(range, split, overlap);
+    const double tan_y = 1.0 / frame.up_and_projection_scale[3];
+    const double tan_x = tan_y / frame.right_and_inverse_aspect[3];
+    const double diagonal_squared = tan_x * tan_x + tan_y * tan_y;
+    const Vec3 eye{frame.eye_and_near[0], frame.eye_and_near[1], frame.eye_and_near[2]};
+    const Vec3 forward{frame.forward[0], frame.forward[1], frame.forward[2]};
     const auto& light = frame.sun_direction_and_intensity;
     const Vec3 sun = normalize({light[0], light[1], light[2]});
     const Vec3 reference_up = std::abs(sun.y) < 0.98f ? Vec3{0,1,0} : Vec3{1,0,0};
     const Vec3 right = normalize(cross(reference_up, sun));
     const Vec3 down = cross(right, sun);
-    const std::array axes{right, down, sun};
     constexpr double infinity = std::numeric_limits<double>::infinity();
-    std::array low{infinity, infinity, infinity};
-    std::array high{-infinity, -infinity, -infinity};
+    double scene_low = infinity;
+    double scene_high = -infinity;
     for (const auto& vertex : scene.vertices)
     {
-        for (std::size_t axis = 0; axis < axes.size(); ++axis)
-        {
-            const auto light_coordinate = dot(vertex.position, axes[axis]);
-            low[axis] = std::min(low[axis], light_coordinate);
-            high[axis] = std::max(high[axis], light_coordinate);
-        }
+        const double depth = dot(vertex.position, sun);
+        scene_low = std::min(scene_low, depth);
+        scene_high = std::max(scene_high, depth);
     }
 
-    const double span = std::max({high[0] - low[0], high[1] - low[1], 1.0});
-    const double half_extent = 0.5 * span + std::max(0.05, 2.0 * span / resolution);
-    const double texel = 2.0 * half_extent / resolution;
     const auto row = [](Vec3 axis, double scale, double offset) {
         auto result = vector_and_scalar(multiply(axis, static_cast<float>(scale)), static_cast<float>(offset));
         if (!std::all_of(result.begin(), result.end(), [](float value) { return std::isfinite(value); }))
             throw std::runtime_error("Sun shadow projection exceeds the supported scene range");
         return result;
     };
-    const auto center = [&](std::size_t axis) {
-        return std::round(0.5 * (low[axis] + high[axis]) / texel) * texel;
+    const auto fit = [&](double first, double last) {
+        // The smallest sphere centered on the view axis covers the near and far corners.
+        const double distance = std::min(last, 0.5 * (first + last) * (1.0 + diagonal_squared));
+        const auto corner_radius = [&](double depth) {
+            const double offset = depth - distance;
+            return std::sqrt(offset * offset + depth * depth * diagonal_squared);
+        };
+        const double radius = std::max(corner_radius(first), corner_radius(last));
+        // Leave two texels on each side for snapping and the PCF taps.
+        const double half_extent = radius * tile_size / (tile_size - 4.0);
+        const double texel = 2.0 * half_extent / tile_size;
+        const auto center_along = [&](Vec3 axis) { return dot(eye, axis) + distance * dot(forward, axis); };
+        const auto snapped_row = [&](Vec3 axis) {
+            const double snapped = std::round(center_along(axis) / texel) * texel;
+            return row(axis, 1.0 / half_extent, -snapped / half_extent);
+        };
+
+        // Retain the depth of casters outside the camera slice. Light-facing points have larger depth.
+        const double center_depth = center_along(sun);
+        const double low = std::min(scene_low, center_depth - radius);
+        const double high = std::max(scene_high, center_depth + radius);
+        const double depth_margin = std::max(0.1, 0.01 * (high - low));
+        const double depth_scale = 1.0 / (high - low + 2.0 * depth_margin);
+        return SunShadowProjection{snapped_row(right), snapped_row(down), row(sun, depth_scale,
+            -(low - depth_margin) * depth_scale)};
     };
 
-    // Light-facing points have larger depth to match the reversed-Z depth test.
-    const double depth_margin = std::max(0.1, 0.01 * (high[2] - low[2]));
-    const double depth_scale = 1.0 / (high[2] - low[2] + 2.0 * depth_margin);
-    return {row(right, 1.0 / half_extent, -center(0) / half_extent),
-        row(down, 1.0 / half_extent, -center(1) / half_extent),
-        row(sun, depth_scale, -(low[2] - depth_margin) * depth_scale)};
+    return {{fit(near, split), fit(overlap_start, range)}, {static_cast<float>(overlap_start),
+        static_cast<float>(split), static_cast<float>(fade_start), static_cast<float>(range)}};
 }
 }

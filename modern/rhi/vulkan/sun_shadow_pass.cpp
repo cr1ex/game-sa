@@ -8,7 +8,8 @@ namespace game_sa::vulkan
 {
 namespace
 {
-constexpr VkExtent2D extent{1024, 1024};
+constexpr std::uint32_t tile_size = GAME_SA_SUN_SHADOW_TILE_SIZE;
+constexpr VkExtent2D extent{GAME_SA_SUN_SHADOW_CASCADES * tile_size, tile_size};
 constexpr auto depth_stages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
 constexpr auto read_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 }
@@ -27,11 +28,11 @@ SunShadowPass::~SunShadowPass()
 void SunShadowPass::create(VkPhysicalDevice physical, VkFormat depth_format, const Scene& scene,
     const FrameConstants& frame, const std::filesystem::path& shader_directory)
 {
-    projection_ = make_sun_shadow_projection(scene, frame, extent.width);
+    cascades_ = make_sun_shadow_cascades(scene, frame);
     create_image(physical, device_, depth_, extent, depth_format,
         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
-    create_host_buffer(physical, device_, projection_buffer_, sizeof(projection_), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-    upload_bytes(device_, projection_buffer_, &projection_, sizeof(projection_));
+    create_host_buffer(physical, device_, projection_buffer_, sizeof(cascades_), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    upload_bytes(device_, projection_buffer_, &cascades_, sizeof(cascades_));
 
     constexpr std::array bindings{
         VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -57,7 +58,7 @@ void SunShadowPass::create(VkPhysicalDevice physical, VkFormat depth_format, con
     allocation.pSetLayouts = &set_layout_;
     check(vkAllocateDescriptorSets(device_, &allocation, &descriptors_), "vkAllocateDescriptorSets (shadow)");
 
-    const VkDescriptorBufferInfo uniform{projection_buffer_.handle, 0, sizeof(projection_)};
+    const VkDescriptorBufferInfo uniform{projection_buffer_.handle, 0, sizeof(cascades_)};
     const VkDescriptorImageInfo image{VK_NULL_HANDLE, depth_.view, read_layout};
     std::array writes{
         structure<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET),
@@ -107,12 +108,17 @@ void SunShadowPass::record(VkCommandBuffer command, VkBuffer vertices, VkBuffer 
     scope.pDepthAttachment = &depth;
     vkCmdBeginRendering(command, &scope);
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
-    set_render_area(command, scope.renderArea);
     constexpr VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers(command, 0, 1, &vertices, &offset);
     vkCmdBindIndexBuffer(command, indices, 0, VK_INDEX_TYPE_UINT32);
-    vkCmdPushConstants(command, layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(projection_), &projection_);
-    vkCmdDrawIndexed(command, index_count, 1, 0, 0, 0);
+    for (std::uint32_t cascade = 0; cascade < cascades_.projections.size(); ++cascade)
+    {
+        const VkRect2D tile{{static_cast<std::int32_t>(cascade * tile_size), 0}, {tile_size, tile_size}};
+        set_render_area(command, tile);
+        const auto& projection = cascades_.projections[cascade];
+        vkCmdPushConstants(command, layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(projection), &projection);
+        vkCmdDrawIndexed(command, index_count, 1, 0, 0, 0);
+    }
     vkCmdEndRendering(command);
 
     const auto to_sample = image_transition(depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, attachment_layout, read_layout,

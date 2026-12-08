@@ -2,7 +2,7 @@
 #include "atmosphere.hlsli"
 #include "sun_shadow.hlsli"
 
-[[vk::binding(0, 1)]] ConstantBuffer<SunShadowProjection> sunProjection;
+[[vk::binding(0, 1)]] ConstantBuffer<SunShadowCascades> sunCascades;
 [[vk::binding(1, 1)]] Texture2D<float> sunShadowDepth;
 
 struct VertexInput
@@ -46,27 +46,41 @@ Surface VSMain(VertexInput input)
     return output;
 }
 
-float sunVisibility(float3 position)
+float sampleSunCascade(float3 position, uint cascade)
 {
-    float3 shadow = projectSunShadow(position, sunProjection);
+    float3 shadow = projectSunShadow(position, sunCascades.projections[cascade]);
     if (any(abs(shadow.xy) >= 1) || shadow.z <= 0 || shadow.z >= 1)
         return 1;
 
-    uint width, height;
-    sunShadowDepth.GetDimensions(width, height);
-    float2 location = (0.5 * shadow.xy + 0.5) * float2(width, height) - 0.5;
+    float2 location = (0.5 * shadow.xy + 0.5) * GAME_SA_SUN_SHADOW_TILE_SIZE - 0.5;
     int2 first = int2(floor(location));
-    int2 limit = int2(width, height) - 1;
+    int2 limit = GAME_SA_SUN_SHADOW_TILE_SIZE - 1;
+    int2 origin = int2(cascade * GAME_SA_SUN_SHADOW_TILE_SIZE, 0);
     float2 weight = frac(location);
     float2 rows;
     [unroll]
     for (int y = 0; y < 2; ++y)
     {
-        float left = sunShadowDepth.Load(int3(clamp(first + int2(0, y), 0, limit), 0));
-        float right = sunShadowDepth.Load(int3(clamp(first + int2(1, y), 0, limit), 0));
+        float left = sunShadowDepth.Load(int3(origin + clamp(first + int2(0, y), 0, limit), 0));
+        float right = sunShadowDepth.Load(int3(origin + clamp(first + int2(1, y), 0, limit), 0));
         rows[y] = lerp(shadow.z >= left ? 1.0 : 0.0, shadow.z >= right ? 1.0 : 0.0, weight.x);
     }
     return lerp(rows.x, rows.y, weight.y);
+}
+
+float sunVisibility(float3 position)
+{
+    float viewDepth = dot(position - frame.eyeAndNear.xyz, frame.forward.xyz);
+    float4 range = sunCascades.viewDepths;
+    if (viewDepth >= range.w)
+        return 1.0;
+    if (viewDepth <= range.x)
+        return sampleSunCascade(position, 0);
+
+    float distant = sampleSunCascade(position, 1);
+    if (viewDepth < range.y)
+        return lerp(sampleSunCascade(position, 0), distant, smoothstep(range.x, range.y, viewDepth));
+    return lerp(distant, 1.0, smoothstep(range.z, range.w, viewDepth));
 }
 
 float4 shadeSurface(Surface surface, float directVisibility)

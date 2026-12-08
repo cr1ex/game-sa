@@ -58,11 +58,15 @@ ctest --test-dir build/modern-vulkan -R modern_vulkan_atmosphere -V
 build/modern-vulkan/world_pilot --hour 12 --time-scale 0 --sun-shadows --output noon-shadowed.ppm
 ```
 
-The offscreen capture fits one orthographic projection to the scene in light space, including
-casters outside the camera view. A depth-only pass writes a 1024 × 1024 reversed-Z D32 map.
+The offscreen capture fits two orthographic cascades to camera ranges of approximately 0.1–17.23 m and
+15.52–100 m. Each camera slice fits inside a sphere whose projected center is snapped to the texel
+grid. The depth range includes scene casters outside the camera view. A depth-only pass writes two
+1024 × 1024 tiles in a reversed-Z D32 atlas.
+
 The material shader applies a 2 × 2 percentage-closer filter to the direct solar term at EV100 15.
-Diffuse sky illumination and emissive materials keep their own contributions. The pass runs when
-direct sunlight reaches the scene.
+It blends the cascades across their overlap and fades shadowing at the far end of the range. Diffuse sky
+illumination and emissive materials keep their own contributions. The pass runs when direct sunlight
+reaches the scene.
 
 ### Meter an HDR capture
 
