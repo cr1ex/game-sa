@@ -34,11 +34,18 @@ struct Camera
     float vertical_fov_degrees;
 };
 
+struct PointLight
+{
+    Vec3 position{};
+    float intensity_cd = 0;
+};
+
 struct Scene
 {
     std::vector<Vertex> vertices;
     std::vector<std::uint32_t> indices;
     Camera camera{};
+    PointLight point_light{};
 };
 
 struct RenderSize
@@ -63,10 +70,11 @@ struct alignas(16) FrameConstants
     std::array<float, 4> forward;
     std::array<float, 4> sun_direction_and_intensity; // xyz direction, w pre-exposed illuminance before the atmosphere
     std::array<float, 4> sun_transmission;
+    std::array<float, 4> point_light_position_and_intensity{}; // xyz meters, w pre-exposed candela
 };
 
 static_assert(sizeof(Vertex) == 56);
-static_assert(sizeof(FrameConstants) == 96);
+static_assert(sizeof(FrameConstants) == 112);
 
 struct alignas(16) SunShadowProjection
 {

@@ -9,10 +9,14 @@
 #include "platform/sdl/pilot_window.hpp"
 #endif
 
+#include <array>
 #include <charconv>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -27,6 +31,7 @@ struct Options
     unsigned fps = 60;
     std::filesystem::path scene_pack;
     std::filesystem::path output;
+    std::optional<game_sa::PointLight> point_light;
     bool window = false;
     bool measure_exposure = false;
     bool auto_exposure = false;
@@ -51,6 +56,22 @@ double decimal_hour(std::string_view text)
     if (error != std::errc{} || end != text.data() + text.size() || !(hour >= 0 && hour < 24))
         throw std::invalid_argument("--hour must be a decimal solar hour in [0, 24)");
     return hour;
+}
+
+game_sa::PointLight parse_point_light(char** values)
+{
+    std::array<float, 4> components{};
+    for (std::size_t index = 0; index < components.size(); ++index)
+    {
+        const std::string_view text(values[index]);
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), components[index]);
+        if (error != std::errc{} || end != text.data() + text.size() || !std::isfinite(components[index]))
+            throw std::invalid_argument("--point-light requires four finite numbers (X Y Z CANDELA)");
+    }
+    const auto [x, y, z, candela] = components;
+    if (std::abs(x) > 1e6f || std::abs(y) > 1e6f || std::abs(z) > 1e6f || candela < 0)
+        throw std::invalid_argument("--point-light needs coordinates in [-1000000, 1000000] and non-negative candela");
+    return {{x, y, z}, candela};
 }
 
 Options parse_options(int count, char** args)
@@ -82,6 +103,14 @@ Options parse_options(int count, char** args)
         if (flag == "--sun-shadows")
         {
             result.sun_shadows = true;
+            continue;
+        }
+        if (flag == "--point-light")
+        {
+            if (count - i <= 4)
+                throw std::invalid_argument("--point-light requires X Y Z CANDELA");
+            result.point_light = parse_point_light(args + i + 1);
+            i += 4;
             continue;
         }
 
@@ -139,6 +168,7 @@ int main(int argc, char** argv)
         {
             std::cout << "Usage: world_pilot [--scene-pack path.gsa] [--fps 15..240] [--hour H] [--time-scale 0..3600]\n"
                 "       [--window [--auto-exposure] | --output path.ppm] [--sun-shadows] [--measure-exposure]\n"
+                "       [--point-light X Y Z CANDELA]\n"
                 "       [--width 64..3840 --height 64..2160]\n"
                 "H is a decimal solar hour from 0 up to 24. Time scale 0 freezes the sun.\n"
                 "Without --window or --output, run a one-second headless scene smoke check.\n";
@@ -152,6 +182,8 @@ int main(int argc, char** argv)
             throw std::invalid_argument("--auto-exposure requires --window");
         if (options.sun_shadows && !options.window && options.output.empty())
             throw std::invalid_argument("--sun-shadows requires --window or --output");
+        if (options.point_light && !options.window && options.output.empty())
+            throw std::invalid_argument("--point-light requires --window or --output");
 
 #if !defined(GAME_SA_WITH_VULKAN)
         if (!options.output.empty())
@@ -161,8 +193,10 @@ int main(int argc, char** argv)
         if (options.window)
             throw std::invalid_argument("--window requires a build with GAME_SA_WITH_VULKAN_WINDOW=ON");
 #endif
-        const auto scene = options.scene_pack.empty() ? game_sa::make_calibration_scene()
-                                                     : game_sa::load_scene_pack(options.scene_pack);
+        auto scene = options.scene_pack.empty() ? game_sa::make_calibration_scene()
+                                                : game_sa::load_scene_pack(options.scene_pack);
+        if (options.point_light)
+            scene.point_light = *options.point_light;
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
         if (options.window)
         {

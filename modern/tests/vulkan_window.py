@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 
-from vulkan_atmosphere import HEIGHT, WIDTH, exposure_report, render, write_gray_card, write_night_meter
+from vulkan_atmosphere import HEIGHT, WIDTH, exposure_report, point_light_above_card, render, write_gray_card, write_night_meter
 from vulkan_sun_shadows import write_shadow_scene
 
 
@@ -170,7 +170,7 @@ def check_frozen_presentation(command, workspace, env, display, x11, hour, resiz
     reference = capture(480, 270)
     log = workspace / "presentation.log"
     app = start_window(command, workspace, env, log)
-    label = " with sun shadows" if "--sun-shadows" in command else ""
+    label = "".join(f" {flag}" for flag in ("--sun-shadows", "--point-light") if flag in command)
 
     def latest_drawable():
         draws = PRESENTED.findall(log.read_text())
@@ -381,6 +381,9 @@ def exercise(args, workspace, display_name, x11, display):
     check_shadow_motion(shadow_command, workspace, env, display, x11)
     gray = workspace / "gray-card.gsa"
     write_gray_card(gray)
+    lit_card = [args.pilot, "--scene-pack", gray, "--width", str(WIDTH), "--height", str(HEIGHT),
+                "--sun-shadows", *point_light_above_card(1)]
+    check_frozen_presentation(lit_card, workspace, env, display, x11, "0")
     check_adaptive_sunset(args.pilot, gray, env, display, x11)
     check_exposure_meter(args.pilot, gray, env, display, x11, "12", resize=True)
     check_exposure_meter(args.pilot, gray, env, display, x11, "0", resize=False)

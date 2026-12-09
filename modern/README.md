@@ -52,6 +52,20 @@ a flat neutral 18% card at noon, low sun and midnight and print the measured pix
 ctest --test-dir build/modern-vulkan -R modern_vulkan_atmosphere -V
 ```
 
+### Calibrate a point light
+
+```sh
+build/modern-vulkan/world_pilot --hour 0 --time-scale 0 --point-light 0 3 0 120000 --output point-light.ppm
+build/modern-window/world_pilot --window --hour 0 --time-scale 0 --point-light 0 3 0 120000
+```
+
+`--point-light X Y Z CANDELA` enables one neutral, isotropic light in either Vulkan mode. The position is in
+world meters and the intensity is in candela. The same GGX and diffuse response used for the sun takes
+the point light's normal illuminance, `I / r²`, and the surface incidence cosine. The denominator uses a
+minimum distance of 0.1 m to bound the near-field illuminance. The calibration light contributes unshadowed
+direct lighting and shares the scene's HDR exposure. The photometry test checks an 18%
+gray card at 1 m and 2 m, and the X11 suite compares the lit card with the offscreen capture at EV100 15.
+
 ### Capture solar shadows
 
 ```sh

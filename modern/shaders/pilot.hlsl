@@ -83,13 +83,8 @@ float sunVisibility(float3 position)
     return lerp(distant, 1.0, smoothstep(range.z, range.w, viewDepth));
 }
 
-float4 shadeSurface(Surface surface, float directVisibility)
+float3 directResponse(Surface surface, float3 n, float3 v, float3 l, float3 f0)
 {
-    float3 n = normalize(surface.normal);
-    float3 toCamera = frame.eyeAndNear.xyz - surface.position;
-    float viewDistance = length(toCamera);
-    float3 v = toCamera / max(viewDistance, 1e-6);
-    float3 l = frame.sunDirectionAndIntensity.xyz;
     float3 halfVector = v + l;
     float3 h = halfVector * rsqrt(max(dot(halfVector, halfVector), 1e-8));
     float noV = max(saturate(dot(n, v)), 1e-4);
@@ -104,20 +99,41 @@ float4 shadeSurface(Surface surface, float directVisibility)
     float visibility = 0.5 / max(
         noL * sqrt(noV * noV * (1 - a2) + a2) +
         noV * sqrt(noL * noL * (1 - a2) + a2), 1e-6);
-    float3 f0 = lerp(0.04, surface.baseColor, surface.metallic);
     float3 f = f0 + (1 - f0) * pow(1 - voH, 5);
     float3 diffuse = (1 - f) * (1 - surface.metallic) * surface.baseColor / pi;
-    float3 direct = (diffuse + distribution * visibility * f)
-        * noL * frame.sunDirectionAndIntensity.w * frame.sunTransmission.xyz * directVisibility;
+    return (diffuse + distribution * visibility * f) * noL;
+}
+
+float4 shadeSurface(Surface surface, float directVisibility)
+{
+    float3 n = normalize(surface.normal);
+    float3 toCamera = frame.eyeAndNear.xyz - surface.position;
+    float viewDistance = length(toCamera);
+    float3 v = toCamera / max(viewDistance, 1e-6);
+    float3 sun = frame.sunDirectionAndIntensity.xyz;
+    float3 f0 = lerp(0.04, surface.baseColor, surface.metallic);
+    float3 direct = directResponse(surface, n, v, sun, f0)
+        * frame.sunDirectionAndIntensity.w * frame.sunTransmission.xyz * directVisibility;
 
     float3 ambient = diffuseSkyIrradiance(n) * (1 - f0) * (1 - surface.metallic) * surface.baseColor / pi;
     float height = observerHeight();
     float3 viewRay = -v;
     float mediumEnd = viewRay.y < horizonCosine(height)
         ? pathToGround(height, viewRay.y) : pathToTop(height, viewRay.y);
-    LightAlongRay air = integrateAir(viewRay, l, height, min(viewDistance * 0.001, mediumEnd), 3, true);
+    LightAlongRay air = integrateAir(viewRay, sun, height, min(viewDistance * 0.001, mediumEnd), 3, true);
     float3 radiance = (direct + ambient + surface.emissive) * air.transmission +
         air.radiance * frame.sunDirectionAndIntensity.w;
+    [branch]
+    if (frame.pointLightPositionAndIntensity.w > 0)
+    {
+        float3 toLight = frame.pointLightPositionAndIntensity.xyz - surface.position;
+        float distanceSquared = dot(toLight, toLight);
+        float3 l = toLight * rsqrt(max(distanceSquared, 1e-8));
+        // The 10 cm emitter radius bounds the inverse-square term close to the source.
+        float illuminance = frame.pointLightPositionAndIntensity.w / max(distanceSquared, 0.01);
+        radiance += (directResponse(surface, n, v, l, f0) * air.transmission) * illuminance;
+        radiance = min(radiance, 65504.0); // Largest finite value in the RGBA16F target.
+    }
     return float4(radiance, 1);
 }
 

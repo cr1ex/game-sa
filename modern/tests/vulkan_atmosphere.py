@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Verify the HDR sky, projected sunlight and photometry on independent scenes."""
+"""Verify the HDR sky and direct-light photometry on independent scenes."""
 
 import argparse
 import math
@@ -14,6 +14,7 @@ import zlib
 WIDTH, HEIGHT, FOV = 480, 270, 44
 PRE_EXPOSURE = 1 / (1.2 * 2 ** 15)
 GRAY_CARD_POSITIONS = [(-3, 0, -2), (3, 0, -2), (3, 0, 4), (-3, 0, 4)]
+POINT_LIGHT_CD = 120_000
 
 
 def write_fixture(path, height, vertices, indices, target_height=None):
@@ -126,6 +127,37 @@ def write_gray_card(path):
     write_fixture(path, 4, gray_vertices(GRAY_CARD_POSITIONS), (0, 2, 1, 0, 3, 2), target_height=0)
 
 
+def point_light_above_card(height):
+    return ("--point-light", "0", str(height), "1", str(POINT_LIGHT_CD))
+
+
+def verify_point_light(pilot, scene):
+    night, _ = render(pilot, scene, "0")
+    center = WIDTH // 2, HEIGHT // 2
+    baseline = pre_exposed_luminance(pixel(night, *center))
+    luminances = []
+    for distance in (1, 2):
+        image, log = render(pilot, scene, "0", *point_light_above_card(distance))
+        if "EV100 15" not in log:
+            raise RuntimeError(f"Expected fixed exposure for point-light calibration\n{log}")
+        rgb = pixel(image, *center)
+        luminance = (pre_exposed_luminance(rgb) - baseline) / PRE_EXPOSURE
+        # Normal incidence on rough dielectric: Fresnel-weighted Lambert plus GGX with Smith visibility 1/4.
+        expected = (0.96 * 0.18 + 0.04 / 4) * POINT_LIGHT_CD / (math.pi * distance ** 2)
+        if not math.isclose(luminance, expected, rel_tol=0.05):
+            raise RuntimeError(f"Point light at {distance} m gives {luminance:g} cd/m² from {rgb}, expected {expected:g}")
+        luminances.append(luminance)
+        print(f"{POINT_LIGHT_CD} cd at {distance} m: gray card {luminance:.1f} cd/m² (expected {expected:.1f}).")
+
+    ratio = luminances[0] / luminances[1]
+    if not math.isclose(ratio, 4, rel_tol=0.06):
+        raise RuntimeError(f"Point light failed the inverse-square test: {ratio:.3f}:1")
+    below, _ = render(pilot, scene, "0", *point_light_above_card(-1))
+    if below != night:
+        raise RuntimeError("A point light below the gray card lit its upper face")
+    print(f"Point-light inverse-square ratio {ratio:.3f}:1. Back-facing card agrees with the unlit capture.")
+
+
 def write_night_meter(path):
     # At midnight a 3.2 cd/m² card remains representable in FP16 and quantizes to black in the 8-bit preview.
     # A bright patch occupies less than the upper 10% trimmed from the histogram.
@@ -183,6 +215,7 @@ def verify_photometry(pilot, workspace):
     if not (abs(targets[0] - expected_noon_ev) <= 0.4 and targets[0] > targets[1] > targets[2] and
             -8 < targets[2] < 6 and night_gray == 0):
         raise RuntimeError(f"Unexpected exposure targets: {targets}, expected noon EV100 {expected_noon_ev}")
+    verify_point_light(pilot, scene)
     verify_night_meter(pilot, workspace)
 
 
