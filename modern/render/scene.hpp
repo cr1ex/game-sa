@@ -38,7 +38,11 @@ struct PointLight
 {
     Vec3 position{};
     float intensity_cd = 0;
+    Vec3 color{1, 1, 1}; // Linear sRGB at unit photopic luminance.
 };
+
+inline constexpr unsigned point_light_min_kelvin = 1'667;
+inline constexpr unsigned point_light_max_kelvin = 25'000;
 
 struct Scene
 {
@@ -62,6 +66,12 @@ constexpr double linear_srgb_luminance(double red, double green, double blue)
     return GAME_SA_LUMA_RED * red + GAME_SA_LUMA_GREEN * green + GAME_SA_LUMA_BLUE * blue;
 }
 
+struct alignas(16) PointLightConstants
+{
+    std::array<float, 4> position_and_intensity; // xyz meters, w pre-exposed candela
+    std::array<float, 4> color;
+};
+
 struct alignas(16) FrameConstants
 {
     std::array<float, 4> eye_and_near;
@@ -70,11 +80,11 @@ struct alignas(16) FrameConstants
     std::array<float, 4> forward;
     std::array<float, 4> sun_direction_and_intensity; // xyz direction, w pre-exposed illuminance before the atmosphere
     std::array<float, 4> sun_transmission;
-    std::array<float, 4> point_light_position_and_intensity{}; // xyz meters, w pre-exposed candela
+    PointLightConstants point_light{};
 };
 
 static_assert(sizeof(Vertex) == 56);
-static_assert(sizeof(FrameConstants) == 112);
+static_assert(sizeof(FrameConstants) == 128);
 
 struct alignas(16) SunShadowProjection
 {
@@ -109,6 +119,7 @@ struct SolarIlluminance
 };
 
 Scene make_calibration_scene();
+Vec3 blackbody_light_color(unsigned kelvin);
 FrameConstants make_camera_frame(const Camera& camera, RenderSize size, double local_solar_hour);
 SceneBounds scene_bounds(const Scene& scene);
 bool has_direct_sunlight(const FrameConstants& frame);

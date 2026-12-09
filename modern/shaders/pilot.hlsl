@@ -124,14 +124,15 @@ float4 shadeSurface(Surface surface, float directVisibility)
     float3 radiance = (direct + ambient + surface.emissive) * air.transmission +
         air.radiance * frame.sunDirectionAndIntensity.w;
     [branch]
-    if (frame.pointLightPositionAndIntensity.w > 0)
+    if (frame.pointLight.positionAndIntensity.w > 0)
     {
-        float3 toLight = frame.pointLightPositionAndIntensity.xyz - surface.position;
+        float3 toLight = frame.pointLight.positionAndIntensity.xyz - surface.position;
         float distanceSquared = dot(toLight, toLight);
         float3 l = toLight * rsqrt(max(distanceSquared, 1e-8));
         // The 10 cm emitter radius bounds the inverse-square term close to the source.
-        float illuminance = frame.pointLightPositionAndIntensity.w / max(distanceSquared, 0.01);
-        radiance += (directResponse(surface, n, v, l, f0) * air.transmission) * illuminance;
+        float illuminance = frame.pointLight.positionAndIntensity.w / max(distanceSquared, 0.01);
+        float3 response = directResponse(surface, n, v, l, f0) * frame.pointLight.color.rgb;
+        radiance += (response * air.transmission) * illuminance;
         radiance = min(radiance, 65504.0); // Largest finite value in the RGBA16F target.
     }
     return float4(radiance, 1);

@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+struct PointLightConstants
+{
+    float4 positionAndIntensity; // xyz meters, w pre-exposed candela
+    float4 color;
+};
+
 struct FrameConstants
 {
     float4 eyeAndNear;
@@ -7,7 +13,7 @@ struct FrameConstants
     float4 forward;
     float4 sunDirectionAndIntensity; // xyz direction, w pre-exposed illuminance before the atmosphere
     float4 sunTransmission;
-    float4 pointLightPositionAndIntensity; // xyz meters, w pre-exposed candela
+    PointLightConstants pointLight;
 };
 
 [[vk::push_constant]] ConstantBuffer<FrameConstants> frame;

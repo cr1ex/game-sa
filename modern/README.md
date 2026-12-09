@@ -56,15 +56,22 @@ ctest --test-dir build/modern-vulkan -R modern_vulkan_atmosphere -V
 
 ```sh
 build/modern-vulkan/world_pilot --hour 0 --time-scale 0 --point-light 0 3 0 120000 --output point-light.ppm
-build/modern-window/world_pilot --window --hour 0 --time-scale 0 --point-light 0 3 0 120000
+build/modern-window/world_pilot --window --hour 0 --time-scale 0 \
+  --point-light 0 3 0 120000 --point-light-kelvin 2856
 ```
 
-`--point-light X Y Z CANDELA` enables one neutral, isotropic light in either Vulkan mode. The position is in
+`--point-light X Y Z CANDELA` enables one isotropic light in either Vulkan mode. The position is in
 world meters and the intensity is in candela. The same GGX and diffuse response used for the sun takes
 the point light's normal illuminance, `I / r²`, and the surface incidence cosine. The denominator uses a
 minimum distance of 0.1 m to bound the near-field illuminance. The calibration light contributes unshadowed
 direct lighting and shares the scene's HDR exposure. The photometry test checks an 18%
 gray card at 1 m and 2 m, and the X11 suite compares the lit card with the offscreen capture at EV100 15.
+
+The light defaults to sRGB white. Add `--point-light-kelvin K` with an integer from 1667 through
+25000 to use the Planckian color at that temperature. The CPU approximates CIE xy with the Kang
+et al. fit, converts to linear sRGB and clips negative channels at the gamut boundary. It divides
+the RGB channels by photopic luminance so the chosen color retains the intensity in candela.
+The gray-card test checks chromaticity and luminance at 2856 K and 6500 K alongside the neutral reference.
 
 ### Capture solar shadows
 

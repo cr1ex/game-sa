@@ -96,7 +96,7 @@ private:
     VkCommandBuffer command_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
     std::uint32_t index_count_ = 0;
-    std::array<float, 4> point_light_{};
+    PointLightConstants point_light_{};
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
     bool present_dirty_ = true;
     std::uint32_t present_family_ = 0;
@@ -390,7 +390,7 @@ void PilotRenderer::begin_frame_commands()
 
 void PilotRenderer::record_scene(FrameConstants frame)
 {
-    frame.point_light_position_and_intensity = point_light_;
+    frame.point_light = point_light_;
     if (sun_shadow_)
         sun_shadow_->record(command_, vertices_.handle, indices_.handle, index_count_, frame);
     atmosphere_->record_lookup_updates(command_, frame);
@@ -619,8 +619,9 @@ void PilotRenderer::initialize_scene(const Scene& scene, const std::filesystem::
     bool sun_shadows)
 {
     const auto& light = scene.point_light;
-    point_light_ = {light.position.x, light.position.y, light.position.z,
-        static_cast<float>(light.intensity_cd * pilot_pre_exposure)};
+    point_light_ = {{light.position.x, light.position.y, light.position.z,
+        static_cast<float>(light.intensity_cd * pilot_pre_exposure)},
+        {light.color.x, light.color.y, light.color.z, 0}};
     upload_scene(scene);
     create_frame_commands();
     if (sun_shadows)

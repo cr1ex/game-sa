@@ -32,6 +32,7 @@ struct Options
     std::filesystem::path scene_pack;
     std::filesystem::path output;
     std::optional<game_sa::PointLight> point_light;
+    std::optional<unsigned> point_light_kelvin;
     bool window = false;
     bool measure_exposure = false;
     bool auto_exposure = false;
@@ -115,7 +116,7 @@ Options parse_options(int count, char** args)
         }
 
         if (flag != "--width" && flag != "--height" && flag != "--hour" && flag != "--time-scale" && flag != "--fps" &&
-            flag != "--scene-pack" && flag != "--output")
+            flag != "--scene-pack" && flag != "--output" && flag != "--point-light-kelvin")
             throw std::invalid_argument("Unknown option: " + std::string(flag));
         if (++i == count)
             throw std::invalid_argument("Missing value for " + std::string(flag));
@@ -131,6 +132,9 @@ Options parse_options(int count, char** args)
             result.time_scale = number(value, 0, 3600, flag);
         else if (flag == "--fps")
             result.fps = number(value, 15, 240, flag);
+        else if (flag == "--point-light-kelvin")
+            result.point_light_kelvin = number(value, game_sa::point_light_min_kelvin, game_sa::point_light_max_kelvin,
+                flag);
         else
         {
             if (value.empty())
@@ -168,7 +172,7 @@ int main(int argc, char** argv)
         {
             std::cout << "Usage: world_pilot [--scene-pack path.gsa] [--fps 15..240] [--hour H] [--time-scale 0..3600]\n"
                 "       [--window [--auto-exposure] | --output path.ppm] [--sun-shadows] [--measure-exposure]\n"
-                "       [--point-light X Y Z CANDELA]\n"
+                "       [--point-light X Y Z CANDELA [--point-light-kelvin K]]\n"
                 "       [--width 64..3840 --height 64..2160]\n"
                 "H is a decimal solar hour from 0 up to 24. Time scale 0 freezes the sun.\n"
                 "Without --window or --output, run a one-second headless scene smoke check.\n";
@@ -182,6 +186,8 @@ int main(int argc, char** argv)
             throw std::invalid_argument("--auto-exposure requires --window");
         if (options.sun_shadows && !options.window && options.output.empty())
             throw std::invalid_argument("--sun-shadows requires --window or --output");
+        if (options.point_light_kelvin && !options.point_light)
+            throw std::invalid_argument("--point-light-kelvin requires --point-light");
         if (options.point_light && !options.window && options.output.empty())
             throw std::invalid_argument("--point-light requires --window or --output");
 
@@ -196,7 +202,11 @@ int main(int argc, char** argv)
         auto scene = options.scene_pack.empty() ? game_sa::make_calibration_scene()
                                                 : game_sa::load_scene_pack(options.scene_pack);
         if (options.point_light)
+        {
             scene.point_light = *options.point_light;
+            if (options.point_light_kelvin)
+                scene.point_light.color = game_sa::blackbody_light_color(*options.point_light_kelvin);
+        }
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
         if (options.window)
         {

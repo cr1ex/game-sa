@@ -145,6 +145,35 @@ Scene make_calibration_scene()
     return result;
 }
 
+Vec3 blackbody_light_color(unsigned kelvin)
+{
+    if (kelvin < point_light_min_kelvin || kelvin > point_light_max_kelvin)
+        throw std::invalid_argument("Point-light temperature is outside the supported Planckian range");
+
+    // Kang et al. (2002) fit the Planckian locus in CIE 1931 xy.
+    const double k = 1'000.0 / kelvin;
+    const double x = kelvin <= 4'000
+        ? ((-0.2661239 * k - 0.2343580) * k + 0.8776956) * k + 0.179910
+        : ((-3.0258469 * k + 2.1070379) * k + 0.2226347) * k + 0.240390;
+    double y;
+    if (kelvin <= 2'222)
+        y = ((-1.1063814 * x - 1.34811020) * x + 2.18555832) * x - 0.20219683;
+    else if (kelvin <= 4'000)
+        y = ((-0.9549476 * x - 1.37418593) * x + 2.09137015) * x - 0.16748867;
+    else
+        y = ((3.0817580 * x - 5.87338670) * x + 3.75112997) * x - 0.37001483;
+
+    // Convert xyY at Y = 1 to linear sRGB. Clamp negative channels at the gamut boundary.
+    const double cie_x = x / y;
+    const double cie_z = (1 - x - y) / y;
+    const double red = std::max(0.0, 3.2404542 * cie_x - 1.5371385 - 0.4985314 * cie_z);
+    const double green = std::max(0.0, -0.9692660 * cie_x + 1.8760108 + 0.0415560 * cie_z);
+    const double blue = std::max(0.0, 0.0556434 * cie_x - 0.2040259 + 1.0572252 * cie_z);
+    const double luminance = linear_srgb_luminance(red, green, blue);
+    return {static_cast<float>(red / luminance), static_cast<float>(green / luminance),
+        static_cast<float>(blue / luminance)};
+}
+
 FrameConstants make_camera_frame(const Camera& camera, RenderSize size, double local_solar_hour)
 {
     constexpr float pi = std::numbers::pi_v<float>;
