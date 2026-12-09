@@ -170,7 +170,8 @@ def check_frozen_presentation(command, workspace, env, display, x11, hour, resiz
     reference = capture(480, 270)
     log = workspace / "presentation.log"
     app = start_window(command, workspace, env, log)
-    label = "".join(f" {flag}" for flag in ("--sun-shadows", "--point-light", "--point-light-kelvin") if flag in command)
+    features = ("--sun-shadows", "--point-light", "--point-light-kelvin", "--spot-cone")
+    label = "".join(f" {flag}" for flag in features if flag in command)
 
     def latest_drawable():
         draws = PRESENTED.findall(log.read_text())
@@ -384,6 +385,8 @@ def exercise(args, workspace, display_name, x11, display):
     lit_card = [args.pilot, "--scene-pack", gray, "--width", str(WIDTH), "--height", str(HEIGHT), "--sun-shadows"]
     for kelvin in (None, 2856):
         check_frozen_presentation([*lit_card, *point_light_above_card(1, kelvin)], workspace, env, display, x11, "0")
+    spotlight = [*lit_card, *point_light_above_card(1, 2856), "--spot-cone", "0", "-2", "0", "15", "40"]
+    check_frozen_presentation(spotlight, workspace, env, display, x11, "0")
     check_adaptive_sunset(args.pilot, gray, env, display, x11)
     check_exposure_meter(args.pilot, gray, env, display, x11, "12", resize=True)
     check_exposure_meter(args.pilot, gray, env, display, x11, "0", resize=False)

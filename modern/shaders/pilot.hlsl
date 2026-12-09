@@ -2,8 +2,16 @@
 #include "atmosphere.hlsli"
 #include "sun_shadow.hlsli"
 
-[[vk::binding(0, 1)]] ConstantBuffer<SunShadowCascades> sunCascades;
-[[vk::binding(1, 1)]] Texture2D<float> sunShadowDepth;
+struct LocalLightUniform
+{
+    float4 positionAndIntensity;
+    float4 colorAndOuterCosine;
+    float4 directionAndInnerCosine;
+};
+
+[[vk::binding(0, 1)]] ConstantBuffer<LocalLightUniform> localLight;
+[[vk::binding(0, 2)]] ConstantBuffer<SunShadowCascades> sunCascades;
+[[vk::binding(1, 2)]] Texture2D<float> sunShadowDepth;
 
 struct VertexInput
 {
@@ -124,14 +132,18 @@ float4 shadeSurface(Surface surface, float directVisibility)
     float3 radiance = (direct + ambient + surface.emissive) * air.transmission +
         air.radiance * frame.sunDirectionAndIntensity.w;
     [branch]
-    if (frame.pointLight.positionAndIntensity.w > 0)
+    if (localLight.positionAndIntensity.w > 0)
     {
-        float3 toLight = frame.pointLight.positionAndIntensity.xyz - surface.position;
+        float3 toLight = localLight.positionAndIntensity.xyz - surface.position;
         float distanceSquared = dot(toLight, toLight);
         float3 l = toLight * rsqrt(max(distanceSquared, 1e-8));
+        float cone = 1;
+        if (localLight.colorAndOuterCosine.w >= 0)
+            cone = smoothstep(localLight.colorAndOuterCosine.w, localLight.directionAndInnerCosine.w,
+                dot(localLight.directionAndInnerCosine.xyz, -l));
         // The 10 cm emitter radius bounds the inverse-square term close to the source.
-        float illuminance = frame.pointLight.positionAndIntensity.w / max(distanceSquared, 0.01);
-        float3 response = directResponse(surface, n, v, l, f0) * frame.pointLight.color.rgb;
+        float illuminance = localLight.positionAndIntensity.w * cone / max(distanceSquared, 0.01);
+        float3 response = directResponse(surface, n, v, l, f0) * localLight.colorAndOuterCosine.rgb;
         radiance += (response * air.transmission) * illuminance;
         radiance = min(radiance, 65504.0); // Largest finite value in the RGBA16F target.
     }

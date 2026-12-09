@@ -39,6 +39,15 @@ constexpr auto color_format = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr auto depth_format = VK_FORMAT_D32_SFLOAT;
 constexpr auto shader_stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
+struct alignas(16) LocalLightUniform
+{
+    std::array<float, 4> position_and_intensity; // xyz meters, w pre-exposed candela
+    std::array<float, 4> color_and_outer_cosine;
+    std::array<float, 4> direction_and_inner_cosine;
+};
+
+static_assert(sizeof(LocalLightUniform) == 48);
+
 class PilotRenderer
 {
 public:
@@ -63,12 +72,13 @@ private:
     void create_instance(std::span<const char* const> extensions);
     void create_device(bool require_compute = false, bool require_sampleable_depth = false);
     void create_frame_targets(VkImageUsageFlags color_usage);
+    void create_local_light(const PointLight& light);
     void create_pipeline(const std::filesystem::path& shader_directory);
     void upload_scene(const Scene& scene);
     void initialize_scene(const Scene& scene, const std::filesystem::path& shader_directory, bool sun_shadows);
     void create_frame_commands();
     void begin_frame_commands();
-    void record_scene(FrameConstants frame);
+    void record_scene(const FrameConstants& frame);
     void capture(const FrameConstants& frame);
     void submit(const VkSemaphoreSubmitInfo* wait = nullptr, const VkSemaphoreSubmitInfo* signal = nullptr);
     std::optional<ExposureMeasurement> write_output(const std::filesystem::path& output, bool measure_exposure) const;
@@ -88,6 +98,10 @@ private:
     Image depth_;
     std::unique_ptr<vulkan::AtmospherePass> atmosphere_;
     std::unique_ptr<vulkan::SunShadowPass> sun_shadow_;
+    Buffer local_light_;
+    VkDescriptorSetLayout local_light_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool local_light_pool_ = VK_NULL_HANDLE;
+    VkDescriptorSet local_light_set_ = VK_NULL_HANDLE;
     VkShaderModule vertex_shader_ = VK_NULL_HANDLE;
     VkShaderModule fragment_shader_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
@@ -96,7 +110,6 @@ private:
     VkCommandBuffer command_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
     std::uint32_t index_count_ = 0;
-    PointLightConstants point_light_{};
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
     bool present_dirty_ = true;
     std::uint32_t present_family_ = 0;
@@ -136,6 +149,9 @@ PilotRenderer::~PilotRenderer()
 
         atmosphere_.reset();
         sun_shadow_.reset();
+        vkDestroyDescriptorPool(device_, local_light_pool_, nullptr);
+        vkDestroyDescriptorSetLayout(device_, local_light_layout_, nullptr);
+        vulkan::destroy_buffer(device_, local_light_);
         vulkan::destroy_image(device_, depth_);
         vulkan::destroy_image(device_, color_);
         vulkan::destroy_buffer(device_, vertices_);
@@ -344,6 +360,46 @@ void PilotRenderer::create_frame_targets(VkImageUsageFlags color_usage)
         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
 }
 
+void PilotRenderer::create_local_light(const PointLight& light)
+{
+    const auto& cone = light.cone;
+    const LocalLightUniform uniform{{light.position.x, light.position.y, light.position.z,
+        static_cast<float>(light.intensity_cd * pilot_pre_exposure)},
+        {light.color.x, light.color.y, light.color.z, cone.outer_cosine},
+        {cone.direction.x, cone.direction.y, cone.direction.z, cone.inner_cosine}};
+    vulkan::create_host_buffer(physical_, device_, local_light_, sizeof(uniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    vulkan::upload_bytes(device_, local_light_, &uniform, sizeof(uniform));
+
+    constexpr VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
+        VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    auto layout = structure<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+    layout.bindingCount = 1;
+    layout.pBindings = &binding;
+    check(vkCreateDescriptorSetLayout(device_, &layout, nullptr, &local_light_layout_),
+        "vkCreateDescriptorSetLayout (local light)");
+
+    constexpr VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1};
+    auto pool = structure<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+    pool.maxSets = 1;
+    pool.poolSizeCount = 1;
+    pool.pPoolSizes = &size;
+    check(vkCreateDescriptorPool(device_, &pool, nullptr, &local_light_pool_), "vkCreateDescriptorPool (local light)");
+
+    auto allocation = structure<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+    allocation.descriptorPool = local_light_pool_;
+    allocation.descriptorSetCount = 1;
+    allocation.pSetLayouts = &local_light_layout_;
+    check(vkAllocateDescriptorSets(device_, &allocation, &local_light_set_), "vkAllocateDescriptorSets (local light)");
+
+    const VkDescriptorBufferInfo buffer{local_light_.handle, 0, sizeof(uniform)};
+    auto write = structure<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+    write.dstSet = local_light_set_;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    write.pBufferInfo = &buffer;
+    vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+}
+
 void PilotRenderer::create_pipeline(const std::filesystem::path& shader_directory)
 {
     vertex_shader_ = vulkan::load_shader(device_, shader_directory / "pilot.vert.spv");
@@ -351,10 +407,10 @@ void PilotRenderer::create_pipeline(const std::filesystem::path& shader_director
         (sun_shadow_ ? "pilot-shadowed.frag.spv" : "pilot.frag.spv"));
 
     const VkPushConstantRange constants{shader_stages, 0, sizeof(FrameConstants)};
-    const std::array layouts{atmosphere_->descriptor_layout(),
+    const std::array layouts{atmosphere_->descriptor_layout(), local_light_layout_,
         sun_shadow_ ? sun_shadow_->descriptor_layout() : VK_NULL_HANDLE};
     auto layout = structure<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
-    layout.setLayoutCount = sun_shadow_ ? 2 : 1;
+    layout.setLayoutCount = sun_shadow_ ? 3 : 2;
     layout.pSetLayouts = layouts.data();
     layout.pushConstantRangeCount = 1;
     layout.pPushConstantRanges = &constants;
@@ -388,9 +444,8 @@ void PilotRenderer::begin_frame_commands()
     check(vkBeginCommandBuffer(command_, &begin), "vkBeginCommandBuffer");
 }
 
-void PilotRenderer::record_scene(FrameConstants frame)
+void PilotRenderer::record_scene(const FrameConstants& frame)
 {
-    frame.point_light = point_light_;
     if (sun_shadow_)
         sun_shadow_->record(command_, vertices_.handle, indices_.handle, index_count_, frame);
     atmosphere_->record_lookup_updates(command_, frame);
@@ -429,8 +484,9 @@ void PilotRenderer::record_scene(FrameConstants frame)
     vkCmdBeginRendering(command_, &scope);
     vkCmdBindPipeline(command_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vulkan::set_render_area(command_, scope.renderArea);
-    const std::array descriptors{atmosphere_->descriptors(), sun_shadow_ ? sun_shadow_->descriptors() : VK_NULL_HANDLE};
-    vkCmdBindDescriptorSets(command_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, sun_shadow_ ? 2 : 1,
+    const std::array descriptors{atmosphere_->descriptors(), local_light_set_,
+        sun_shadow_ ? sun_shadow_->descriptors() : VK_NULL_HANDLE};
+    vkCmdBindDescriptorSets(command_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, sun_shadow_ ? 3 : 2,
         descriptors.data(), 0, nullptr);
     constexpr VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers(command_, 0, 1, &vertices_.handle, &offset);
@@ -618,10 +674,7 @@ void PilotRenderer::upload_scene(const Scene& scene)
 void PilotRenderer::initialize_scene(const Scene& scene, const std::filesystem::path& shader_directory,
     bool sun_shadows)
 {
-    const auto& light = scene.point_light;
-    point_light_ = {{light.position.x, light.position.y, light.position.z,
-        static_cast<float>(light.intensity_cd * pilot_pre_exposure)},
-        {light.color.x, light.color.y, light.color.z, 0}};
+    create_local_light(scene.point_light);
     upload_scene(scene);
     create_frame_commands();
     if (sun_shadows)

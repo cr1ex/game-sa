@@ -43,8 +43,8 @@ def render(pilot, scene, hour, *flags, width=WIDTH, height=HEIGHT):
     return image[len(header):], result.stdout
 
 
-def pixel(image, x, y):
-    offset = 3 * (y * WIDTH + x)
+def pixel(image, x, y, width=WIDTH):
+    offset = 3 * (y * width + x)
     return tuple(image[offset:offset + 3])
 
 
@@ -185,6 +185,39 @@ def verify_point_light(pilot, scene):
     verify_point_light_temperature(pilot, scene, baseline, luminances[0])
 
 
+def verify_spot_cone(pilot, scene):
+    # The center pixel of an odd-sized capture lies on the ray aimed at (0, 0, 1).
+    width, height = WIDTH + 1, HEIGHT + 1
+
+    def center_luminance(*flags):
+        image, log = render(pilot, scene, "0", *flags, width=width, height=height)
+        if "EV100 15" not in log:
+            raise RuntimeError(f"Expected fixed exposure for spotlight calibration\n{log}")
+        return linear_luminance(pre_exposed_rgb(pixel(image, width // 2, height // 2, width)))
+
+    dark = center_luminance()
+    point_light = point_light_above_card(1)
+    isotropic = center_luminance(*point_light) - dark
+    if isotropic <= 0:
+        raise RuntimeError("The isotropic light did not illuminate the reference receiver")
+
+    inner, outer = 15, 40
+    inner_cosine, outer_cosine = (math.cos(math.radians(angle)) for angle in (inner, outer))
+    angles_and_responses = [(0.0, 1.0), (10.0, 1.0)]
+    for fraction, expected in ((0.75, 0.84375), (0.5, 0.5), (0.25, 0.15625)):
+        cosine = outer_cosine + fraction * (inner_cosine - outer_cosine)
+        angles_and_responses.append((math.degrees(math.acos(cosine)), expected))
+    angles_and_responses.append((50.0, 0.0))
+
+    for angle, expected in angles_and_responses:
+        radians = math.radians(angle)
+        cone = ("--spot-cone", str(2 * math.sin(radians)), str(-2 * math.cos(radians)), "0", str(inner), str(outer))
+        ratio = (center_luminance(*point_light, *cone) - dark) / isotropic
+        if not math.isclose(ratio, expected, abs_tol=0.015) or (expected == 0 and ratio != 0):
+            raise RuntimeError(f"Spotlight at {angle:.2f} degrees gives ratio {ratio:.3f}, expected {expected:.3f}")
+        print(f"Spotlight at {angle:.2f} degrees: gray-card contribution {ratio:.3f} (expected {expected:.3f}).")
+
+
 def write_night_meter(path):
     # At midnight a 3.2 cd/m² card remains representable in FP16 and quantizes to black in the 8-bit preview.
     # A bright patch occupies less than the upper 10% trimmed from the histogram.
@@ -243,6 +276,7 @@ def verify_photometry(pilot, workspace):
             -8 < targets[2] < 6 and night_gray == 0):
         raise RuntimeError(f"Unexpected exposure targets: {targets}, expected noon EV100 {expected_noon_ev}")
     verify_point_light(pilot, scene)
+    verify_spot_cone(pilot, scene)
     verify_night_meter(pilot, workspace)
 
 

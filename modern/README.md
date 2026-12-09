@@ -60,8 +60,8 @@ build/modern-window/world_pilot --window --hour 0 --time-scale 0 \
   --point-light 0 3 0 120000 --point-light-kelvin 2856
 ```
 
-`--point-light X Y Z CANDELA` enables one isotropic light in either Vulkan mode. The position is in
-world meters and the intensity is in candela. The same GGX and diffuse response used for the sun takes
+`--point-light X Y Z CANDELA` enables one local light in either Vulkan mode with isotropic emission by default.
+The position is in world meters and the intensity is in candela. The same GGX and diffuse response used for the sun takes
 the point light's normal illuminance, `I / r²`, and the surface incidence cosine. The denominator uses a
 minimum distance of 0.1 m to bound the near-field illuminance. The calibration light contributes unshadowed
 direct lighting and shares the scene's HDR exposure. The photometry test checks an 18%
@@ -72,6 +72,20 @@ The light defaults to sRGB white. Add `--point-light-kelvin K` with an integer f
 et al. fit, converts to linear sRGB and clips negative channels at the gamut boundary. It divides
 the RGB channels by photopic luminance so the chosen color retains the intensity in candela.
 The gray-card test checks chromaticity and luminance at 2856 K and 6500 K alongside the neutral reference.
+
+### Calibrate a spotlight
+
+```sh
+build/modern-vulkan/world_pilot --hour 0 --time-scale 0 --point-light 0 3 0 120000 \
+  --point-light-kelvin 2856 --spot-cone 0 -1 0 15 40 --output spotlight.ppm
+```
+
+`--spot-cone DX DY DZ INNER_DEG OUTER_DEG` aims the existing local light in either Vulkan mode.
+The direction points from the emitter along the beam. Both angles are half-angles measured from the beam axis,
+with `0 <= INNER_DEG < OUTER_DEG <= 90`. The light keeps its candela value inside the inner cone, fades
+with a cubic smoothstep of the angle cosine between the cones and reaches zero at the outer cone.
+Distance attenuation and color temperature use the same photometry as the isotropic light.
+The shader reads the 48-byte light record from a scene uniform buffer shared by the two Vulkan modes.
 
 ### Capture solar shadows
 

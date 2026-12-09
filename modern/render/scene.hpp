@@ -34,11 +34,19 @@ struct Camera
     float vertical_fov_degrees;
 };
 
+struct SpotCone
+{
+    Vec3 direction{};
+    float inner_cosine = 1;
+    float outer_cosine = -1; // A negative value selects isotropic emission.
+};
+
 struct PointLight
 {
     Vec3 position{};
     float intensity_cd = 0;
     Vec3 color{1, 1, 1}; // Linear sRGB at unit photopic luminance.
+    SpotCone cone{};
 };
 
 inline constexpr unsigned point_light_min_kelvin = 1'667;
@@ -66,12 +74,6 @@ constexpr double linear_srgb_luminance(double red, double green, double blue)
     return GAME_SA_LUMA_RED * red + GAME_SA_LUMA_GREEN * green + GAME_SA_LUMA_BLUE * blue;
 }
 
-struct alignas(16) PointLightConstants
-{
-    std::array<float, 4> position_and_intensity; // xyz meters, w pre-exposed candela
-    std::array<float, 4> color;
-};
-
 struct alignas(16) FrameConstants
 {
     std::array<float, 4> eye_and_near;
@@ -80,11 +82,10 @@ struct alignas(16) FrameConstants
     std::array<float, 4> forward;
     std::array<float, 4> sun_direction_and_intensity; // xyz direction, w pre-exposed illuminance before the atmosphere
     std::array<float, 4> sun_transmission;
-    PointLightConstants point_light{};
 };
 
 static_assert(sizeof(Vertex) == 56);
-static_assert(sizeof(FrameConstants) == 128);
+static_assert(sizeof(FrameConstants) == 96);
 
 struct alignas(16) SunShadowProjection
 {

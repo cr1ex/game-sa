@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <iostream>
+#include <numbers>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -33,6 +34,7 @@ struct Options
     std::filesystem::path output;
     std::optional<game_sa::PointLight> point_light;
     std::optional<unsigned> point_light_kelvin;
+    std::optional<game_sa::SpotCone> spot_cone;
     bool window = false;
     bool measure_exposure = false;
     bool auto_exposure = false;
@@ -59,20 +61,44 @@ double decimal_hour(std::string_view text)
     return hour;
 }
 
-game_sa::PointLight parse_point_light(char** values)
+template <std::size_t Count>
+std::array<float, Count> finite_arguments(char** values, const char* error_message)
 {
-    std::array<float, 4> components{};
+    std::array<float, Count> components{};
     for (std::size_t index = 0; index < components.size(); ++index)
     {
         const std::string_view text(values[index]);
         const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), components[index]);
         if (error != std::errc{} || end != text.data() + text.size() || !std::isfinite(components[index]))
-            throw std::invalid_argument("--point-light requires four finite numbers (X Y Z CANDELA)");
+            throw std::invalid_argument(error_message);
     }
-    const auto [x, y, z, candela] = components;
+    return components;
+}
+
+game_sa::PointLight parse_point_light(char** values)
+{
+    const auto [x, y, z, candela] = finite_arguments<4>(values,
+        "--point-light requires four finite numbers (X Y Z CANDELA)");
     if (std::abs(x) > 1e6f || std::abs(y) > 1e6f || std::abs(z) > 1e6f || candela < 0)
         throw std::invalid_argument("--point-light needs coordinates in [-1000000, 1000000] and non-negative candela");
     return {{x, y, z}, candela};
+}
+
+game_sa::SpotCone parse_spot_cone(char** values)
+{
+    const auto [x, y, z, inner, outer] = finite_arguments<5>(values,
+        "--spot-cone requires five finite numbers (DX DY DZ INNER_DEG OUTER_DEG)");
+    const double length = std::hypot(static_cast<double>(x), static_cast<double>(y), static_cast<double>(z));
+    if (length == 0 || inner < 0 || inner >= outer || outer > 90)
+        throw std::invalid_argument("--spot-cone needs a nonzero direction and 0 <= INNER_DEG < OUTER_DEG <= 90");
+
+    constexpr double radians_per_degree = std::numbers::pi / 180.0;
+    const float inner_cosine = static_cast<float>(std::cos(inner * radians_per_degree));
+    const float outer_cosine = static_cast<float>(std::cos(outer * radians_per_degree));
+    if (inner_cosine == outer_cosine)
+        throw std::invalid_argument("--spot-cone angles are too close for single-precision rendering");
+    return {{static_cast<float>(x / length), static_cast<float>(y / length), static_cast<float>(z / length)},
+        inner_cosine, outer_cosine};
 }
 
 Options parse_options(int count, char** args)
@@ -112,6 +138,14 @@ Options parse_options(int count, char** args)
                 throw std::invalid_argument("--point-light requires X Y Z CANDELA");
             result.point_light = parse_point_light(args + i + 1);
             i += 4;
+            continue;
+        }
+        if (flag == "--spot-cone")
+        {
+            if (count - i <= 5)
+                throw std::invalid_argument("--spot-cone requires DX DY DZ INNER_DEG OUTER_DEG");
+            result.spot_cone = parse_spot_cone(args + i + 1);
+            i += 5;
             continue;
         }
 
@@ -173,6 +207,7 @@ int main(int argc, char** argv)
             std::cout << "Usage: world_pilot [--scene-pack path.gsa] [--fps 15..240] [--hour H] [--time-scale 0..3600]\n"
                 "       [--window [--auto-exposure] | --output path.ppm] [--sun-shadows] [--measure-exposure]\n"
                 "       [--point-light X Y Z CANDELA [--point-light-kelvin K]]\n"
+                "       [--spot-cone DX DY DZ INNER_DEG OUTER_DEG]\n"
                 "       [--width 64..3840 --height 64..2160]\n"
                 "H is a decimal solar hour from 0 up to 24. Time scale 0 freezes the sun.\n"
                 "Without --window or --output, run a one-second headless scene smoke check.\n";
@@ -188,6 +223,8 @@ int main(int argc, char** argv)
             throw std::invalid_argument("--sun-shadows requires --window or --output");
         if (options.point_light_kelvin && !options.point_light)
             throw std::invalid_argument("--point-light-kelvin requires --point-light");
+        if (options.spot_cone && !options.point_light)
+            throw std::invalid_argument("--spot-cone requires --point-light");
         if (options.point_light && !options.window && options.output.empty())
             throw std::invalid_argument("--point-light requires --window or --output");
 
@@ -204,6 +241,8 @@ int main(int argc, char** argv)
         if (options.point_light)
         {
             scene.point_light = *options.point_light;
+            if (options.spot_cone)
+                scene.point_light.cone = *options.spot_cone;
             if (options.point_light_kelvin)
                 scene.point_light.color = game_sa::blackbody_light_color(*options.point_light_kelvin);
         }
