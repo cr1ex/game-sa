@@ -39,6 +39,7 @@ struct Options
     bool measure_exposure = false;
     bool auto_exposure = false;
     bool sun_shadows = false;
+    bool spot_shadows = false;
     bool help = false;
 };
 
@@ -94,7 +95,7 @@ game_sa::SpotCone parse_spot_cone(char** values)
 
     constexpr double radians_per_degree = std::numbers::pi / 180.0;
     const float inner_cosine = static_cast<float>(std::cos(inner * radians_per_degree));
-    const float outer_cosine = static_cast<float>(std::cos(outer * radians_per_degree));
+    const float outer_cosine = outer == 90 ? 0.f : static_cast<float>(std::cos(outer * radians_per_degree));
     if (inner_cosine == outer_cosine)
         throw std::invalid_argument("--spot-cone angles are too close for single-precision rendering");
     return {{static_cast<float>(x / length), static_cast<float>(y / length), static_cast<float>(z / length)},
@@ -130,6 +131,11 @@ Options parse_options(int count, char** args)
         if (flag == "--sun-shadows")
         {
             result.sun_shadows = true;
+            continue;
+        }
+        if (flag == "--spot-shadows")
+        {
+            result.spot_shadows = true;
             continue;
         }
         if (flag == "--point-light")
@@ -207,7 +213,7 @@ int main(int argc, char** argv)
             std::cout << "Usage: world_pilot [--scene-pack path.gsa] [--fps 15..240] [--hour H] [--time-scale 0..3600]\n"
                 "       [--window [--auto-exposure] | --output path.ppm] [--sun-shadows] [--measure-exposure]\n"
                 "       [--point-light X Y Z CANDELA [--point-light-kelvin K]]\n"
-                "       [--spot-cone DX DY DZ INNER_DEG OUTER_DEG]\n"
+                "       [--spot-cone DX DY DZ INNER_DEG OUTER_DEG [--spot-shadows]]\n"
                 "       [--width 64..3840 --height 64..2160]\n"
                 "H is a decimal solar hour from 0 up to 24. Time scale 0 freezes the sun.\n"
                 "Without --window or --output, run a one-second headless scene smoke check.\n";
@@ -225,6 +231,10 @@ int main(int argc, char** argv)
             throw std::invalid_argument("--point-light-kelvin requires --point-light");
         if (options.spot_cone && !options.point_light)
             throw std::invalid_argument("--spot-cone requires --point-light");
+        if (options.spot_shadows && (!options.spot_cone || options.output.empty()))
+            throw std::invalid_argument("--spot-shadows requires --spot-cone and offscreen --output");
+        if (options.spot_shadows && options.spot_cone->outer_cosine <= 0)
+            throw std::invalid_argument("--spot-shadows requires an outer half-angle below 90 degrees");
         if (options.point_light && !options.window && options.output.empty())
             throw std::invalid_argument("--point-light requires --window or --output");
 
@@ -270,7 +280,8 @@ int main(int argc, char** argv)
         if (!options.output.empty())
         {
             const auto preview = game_sa::render_vulkan_preview(scene, frame, options.size,
-                GAME_SA_SHADER_DIRECTORY, options.output, options.measure_exposure, options.sun_shadows);
+                GAME_SA_SHADER_DIRECTORY, options.output, options.measure_exposure, options.sun_shadows,
+                options.spot_shadows);
             std::cout << "Vulkan " << preview.device << ": wrote " << options.output.string() << '\n';
             if (const auto& exposure = preview.exposure)
                 std::cout << *exposure;

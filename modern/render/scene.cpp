@@ -234,6 +234,22 @@ bool has_direct_sunlight(const FrameConstants& frame)
     return transmission[0] > 0 || transmission[1] > 0 || transmission[2] > 0;
 }
 
+SpotShadowProjection make_spot_shadow_projection(const PointLight& light)
+{
+    constexpr float near = 0.02f;
+    const double cosine = light.cone.outer_cosine;
+    if (!(cosine > 0 && cosine < 1) || !(dot(light.cone.direction, light.cone.direction) > 0))
+        throw std::invalid_argument("Spotlight shadow projection requires a direction and an outer half-angle below 90 degrees");
+
+    const float scale = static_cast<float>(cosine / std::sqrt(1 - cosine * cosine));
+    const Vec3 forward = normalize(light.cone.direction);
+    const Vec3 reference_up = std::abs(forward.y) < 0.98f ? Vec3{0, 1, 0} : Vec3{1, 0, 0};
+    const Vec3 right = normalize(cross(forward, reference_up));
+    const Vec3 down = cross(forward, right);
+    return {vector_and_scalar(light.position, near), vector_and_scalar(multiply(right, scale), 0),
+        vector_and_scalar(multiply(down, scale), 0), vector_and_scalar(forward, 0)};
+}
+
 SunShadowCascades make_sun_shadow_cascades(const SceneBounds& bounds, const FrameConstants& frame)
 {
     constexpr double range = 100.0;

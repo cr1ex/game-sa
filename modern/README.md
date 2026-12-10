@@ -85,7 +85,20 @@ The direction points from the emitter along the beam. Both angles are half-angle
 with `0 <= INNER_DEG < OUTER_DEG <= 90`. The light keeps its candela value inside the inner cone, fades
 with a cubic smoothstep of the angle cosine between the cones and reaches zero at the outer cone.
 Distance attenuation and color temperature use the same photometry as the isotropic light.
-The shader reads the 48-byte light record from a scene uniform buffer shared by the two Vulkan modes.
+The shader reads the light record from a scene uniform buffer shared by the two Vulkan modes.
+
+### Capture spotlight shadows
+
+```sh
+build/modern-vulkan/world_pilot --hour 0 --time-scale 0 --point-light 0 3 0 120000 \
+  --point-light-kelvin 2856 --spot-cone 0 -1 0 15 40 --spot-shadows --output spotlight-shadowed.ppm
+```
+
+`--spot-shadows` enables a perspective 1024 × 1024 reversed-Z D32 map for one spotlight in an offscreen capture.
+The projection uses a 2 cm near plane and covers the outer cone. It requires an outer half-angle below 90°.
+The material shader applies 2 × 2 PCF to the direct spotlight contribution. Sunlight, skylight and emissive
+surfaces keep their own contributions. Use `--sun-shadows` alongside it to capture both types of shadow.
+The offscreen test checks a blocked and an open part of a gray card at EV100 15.
 
 ### Capture solar shadows
 

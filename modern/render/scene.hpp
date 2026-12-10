@@ -97,6 +97,16 @@ struct alignas(16) SunShadowProjection
 
 static_assert(sizeof(SunShadowProjection) == 48);
 
+struct alignas(16) SpotShadowProjection
+{
+    std::array<float, 4> position_and_near;
+    std::array<float, 4> right;
+    std::array<float, 4> down;
+    std::array<float, 4> forward;
+};
+
+static_assert(sizeof(SpotShadowProjection) == 64);
+
 struct alignas(16) SunShadowCascades
 {
     std::array<SunShadowProjection, GAME_SA_SUN_SHADOW_CASCADES> projections;
@@ -125,5 +135,6 @@ FrameConstants make_camera_frame(const Camera& camera, RenderSize size, double l
 SceneBounds scene_bounds(const Scene& scene);
 bool has_direct_sunlight(const FrameConstants& frame);
 SunShadowCascades make_sun_shadow_cascades(const SceneBounds& bounds, const FrameConstants& frame);
+SpotShadowProjection make_spot_shadow_projection(const PointLight& light);
 SolarIlluminance measure_solar_illuminance(const FrameConstants& frame);
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "atmosphere.hlsli"
+#include "spot_shadow.hlsli"
 #include "sun_shadow.hlsli"
 
 struct LocalLightUniform
@@ -7,9 +8,11 @@ struct LocalLightUniform
     float4 positionAndIntensity;
     float4 colorAndOuterCosine;
     float4 directionAndInnerCosine;
+    SpotShadowProjection shadowProjection;
 };
 
 [[vk::binding(0, 1)]] ConstantBuffer<LocalLightUniform> localLight;
+[[vk::binding(1, 1)]] Texture2D<float> spotShadowDepth;
 [[vk::binding(0, 2)]] ConstantBuffer<SunShadowCascades> sunCascades;
 [[vk::binding(1, 2)]] Texture2D<float> sunShadowDepth;
 
@@ -54,26 +57,41 @@ Surface VSMain(VertexInput input)
     return output;
 }
 
-float sampleSunCascade(float3 position, uint cascade)
+float sampleShadowPcf(Texture2D<float> depth, float3 shadow, int2 origin, int size)
 {
-    float3 shadow = projectSunShadow(position, sunCascades.projections[cascade]);
     if (any(abs(shadow.xy) >= 1) || shadow.z <= 0 || shadow.z >= 1)
         return 1;
 
-    float2 location = (0.5 * shadow.xy + 0.5) * GAME_SA_SUN_SHADOW_TILE_SIZE - 0.5;
+    float2 location = (0.5 * shadow.xy + 0.5) * size - 0.5;
     int2 first = int2(floor(location));
-    int2 limit = GAME_SA_SUN_SHADOW_TILE_SIZE - 1;
-    int2 origin = int2(cascade * GAME_SA_SUN_SHADOW_TILE_SIZE, 0);
+    int2 limit = size - 1;
     float2 weight = frac(location);
     float2 rows;
     [unroll]
     for (int y = 0; y < 2; ++y)
     {
-        float left = sunShadowDepth.Load(int3(origin + clamp(first + int2(0, y), 0, limit), 0));
-        float right = sunShadowDepth.Load(int3(origin + clamp(first + int2(1, y), 0, limit), 0));
+        float left = depth.Load(int3(origin + clamp(first + int2(0, y), 0, limit), 0));
+        float right = depth.Load(int3(origin + clamp(first + int2(1, y), 0, limit), 0));
         rows[y] = lerp(shadow.z >= left ? 1.0 : 0.0, shadow.z >= right ? 1.0 : 0.0, weight.x);
     }
     return lerp(rows.x, rows.y, weight.y);
+}
+
+float sampleSunCascade(float3 position, uint cascade)
+{
+    float3 shadow = projectSunShadow(position, sunCascades.projections[cascade]);
+    return sampleShadowPcf(sunShadowDepth, shadow, int2(cascade * GAME_SA_SUN_SHADOW_TILE_SIZE, 0),
+        GAME_SA_SUN_SHADOW_TILE_SIZE);
+}
+
+float spotVisibility(float3 position)
+{
+    float4 clip = projectSpotShadow(position, localLight.shadowProjection);
+    if (clip.w <= 0)
+        return 1;
+    uint width, height;
+    spotShadowDepth.GetDimensions(width, height);
+    return sampleShadowPcf(spotShadowDepth, clip.xyz / clip.w, int2(0, 0), int(width));
 }
 
 float sunVisibility(float3 position)
@@ -112,7 +130,7 @@ float3 directResponse(Surface surface, float3 n, float3 v, float3 l, float3 f0)
     return (diffuse + distribution * visibility * f) * noL;
 }
 
-float4 shadeSurface(Surface surface, float directVisibility)
+float4 shadeSurface(Surface surface, bool sunShadows, bool spotShadows)
 {
     float3 n = normalize(surface.normal);
     float3 toCamera = frame.eyeAndNear.xyz - surface.position;
@@ -120,6 +138,7 @@ float4 shadeSurface(Surface surface, float directVisibility)
     float3 v = toCamera / max(viewDistance, 1e-6);
     float3 sun = frame.sunDirectionAndIntensity.xyz;
     float3 f0 = lerp(0.04, surface.baseColor, surface.metallic);
+    float directVisibility = sunShadows && any(frame.sunTransmission.xyz > 0) ? sunVisibility(surface.position) : 1.0;
     float3 direct = directResponse(surface, n, v, sun, f0)
         * frame.sunDirectionAndIntensity.w * frame.sunTransmission.xyz * directVisibility;
 
@@ -141,6 +160,8 @@ float4 shadeSurface(Surface surface, float directVisibility)
         if (localLight.colorAndOuterCosine.w >= 0)
             cone = smoothstep(localLight.colorAndOuterCosine.w, localLight.directionAndInnerCosine.w,
                 dot(localLight.directionAndInnerCosine.xyz, -l));
+        if (spotShadows && cone > 0)
+            cone *= spotVisibility(surface.position);
         // The 10 cm emitter radius bounds the inverse-square term close to the source.
         float illuminance = localLight.positionAndIntensity.w * cone / max(distanceSquared, 0.01);
         float3 response = directResponse(surface, n, v, l, f0) * localLight.colorAndOuterCosine.rgb;
@@ -152,11 +173,20 @@ float4 shadeSurface(Surface surface, float directVisibility)
 
 float4 PSMain(Surface surface) : SV_Target0
 {
-    return shadeSurface(surface, 1.0);
+    return shadeSurface(surface, false, false);
 }
 
 float4 PSShadowed(Surface surface) : SV_Target0
 {
-    float directVisibility = any(frame.sunTransmission.xyz > 0) ? sunVisibility(surface.position) : 1.0;
-    return shadeSurface(surface, directVisibility);
+    return shadeSurface(surface, true, false);
+}
+
+float4 PSSpotShadowed(Surface surface) : SV_Target0
+{
+    return shadeSurface(surface, false, true);
+}
+
+float4 PSSunAndSpotShadowed(Surface surface) : SV_Target0
+{
+    return shadeSurface(surface, true, true);
 }

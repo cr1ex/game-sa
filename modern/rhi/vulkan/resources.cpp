@@ -12,6 +12,9 @@ namespace game_sa::vulkan
 {
 namespace
 {
+constexpr auto shadow_attachment_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+constexpr auto depth_stages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+
 std::uint32_t memory_type(VkPhysicalDevice physical, std::uint32_t supported, VkMemoryPropertyFlags flags)
 {
     VkPhysicalDeviceMemoryProperties properties{};
@@ -97,6 +100,43 @@ void destroy_image(VkDevice device, Image& image)
     vkDestroyImage(device, image.image, nullptr);
     vkFreeMemory(device, image.memory, nullptr);
     image = {};
+}
+
+void begin_shadow_depth(VkCommandBuffer command, const Image& depth, VkExtent2D extent, bool previously_sampled)
+{
+    const auto barrier = image_transition(depth.image, VK_IMAGE_ASPECT_DEPTH_BIT,
+        previously_sampled ? shadow_read_layout : VK_IMAGE_LAYOUT_UNDEFINED, shadow_attachment_layout,
+        previously_sampled ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
+        previously_sampled ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : VK_ACCESS_2_NONE, depth_stages,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    auto dependency = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(command, &dependency);
+
+    auto attachment = structure<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
+    attachment.imageView = depth.view;
+    attachment.imageLayout = shadow_attachment_layout;
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.clearValue.depthStencil = {0, 0};
+    auto scope = structure<VkRenderingInfo>(VK_STRUCTURE_TYPE_RENDERING_INFO);
+    scope.renderArea = {{0, 0}, extent};
+    scope.layerCount = 1;
+    scope.pDepthAttachment = &attachment;
+    vkCmdBeginRendering(command, &scope);
+}
+
+void end_shadow_depth(VkCommandBuffer command, const Image& depth)
+{
+    vkCmdEndRendering(command);
+    const auto barrier = image_transition(depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, shadow_attachment_layout,
+        shadow_read_layout, depth_stages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    auto dependency = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(command, &dependency);
 }
 
 VkPipeline create_fullscreen_pipeline(VkDevice device, VkShaderModule vertex, VkShaderModule fragment,

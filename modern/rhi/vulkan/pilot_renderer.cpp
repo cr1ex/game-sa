@@ -2,6 +2,7 @@
 #include "rhi/vulkan/pilot_renderer.hpp"
 #include "rhi/vulkan/atmosphere_pass.hpp"
 #include "rhi/vulkan/common.hpp"
+#include "rhi/vulkan/spot_shadow_pass.hpp"
 #include "rhi/vulkan/sun_shadow_pass.hpp"
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
 #include "rhi/vulkan/exposure_pass.hpp"
@@ -44,9 +45,10 @@ struct alignas(16) LocalLightUniform
     std::array<float, 4> position_and_intensity; // xyz meters, w pre-exposed candela
     std::array<float, 4> color_and_outer_cosine;
     std::array<float, 4> direction_and_inner_cosine;
+    SpotShadowProjection shadow_projection;
 };
 
-static_assert(sizeof(LocalLightUniform) == 48);
+static_assert(sizeof(LocalLightUniform) == 112);
 
 class PilotRenderer
 {
@@ -57,7 +59,7 @@ public:
     ~PilotRenderer();
 
     VulkanPreview run(const Scene& scene, const FrameConstants& frame, const std::filesystem::path& shader_directory,
-        const std::filesystem::path& output, bool measure_exposure, bool sun_shadows);
+        const std::filesystem::path& output, bool measure_exposure, bool sun_shadows, bool spot_shadows);
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
     void start_window(const Scene& scene, const std::filesystem::path& shader_directory,
         std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface,
@@ -75,7 +77,8 @@ private:
     void create_local_light(const PointLight& light);
     void create_pipeline(const std::filesystem::path& shader_directory);
     void upload_scene(const Scene& scene);
-    void initialize_scene(const Scene& scene, const std::filesystem::path& shader_directory, bool sun_shadows);
+    void initialize_scene(const Scene& scene, const std::filesystem::path& shader_directory, bool sun_shadows,
+        bool spot_shadows = false);
     void create_frame_commands();
     void begin_frame_commands();
     void record_scene(const FrameConstants& frame);
@@ -98,6 +101,7 @@ private:
     Image depth_;
     std::unique_ptr<vulkan::AtmospherePass> atmosphere_;
     std::unique_ptr<vulkan::SunShadowPass> sun_shadow_;
+    std::unique_ptr<vulkan::SpotShadowPass> spot_shadow_;
     Buffer local_light_;
     VkDescriptorSetLayout local_light_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool local_light_pool_ = VK_NULL_HANDLE;
@@ -152,6 +156,7 @@ PilotRenderer::~PilotRenderer()
         vkDestroyDescriptorPool(device_, local_light_pool_, nullptr);
         vkDestroyDescriptorSetLayout(device_, local_light_layout_, nullptr);
         vulkan::destroy_buffer(device_, local_light_);
+        spot_shadow_.reset();
         vulkan::destroy_image(device_, depth_);
         vulkan::destroy_image(device_, color_);
         vulkan::destroy_buffer(device_, vertices_);
@@ -307,8 +312,8 @@ void PilotRenderer::create_device(bool require_compute, bool require_sampleable_
 
     if (!physical_ && require_sampleable_depth)
         throw std::runtime_error(require_compute ?
-            "HDR metering and sun shadows require Vulkan 1.3 with graphics, compute and sampled D32_SFLOAT depth" :
-            "Sun shadows require a Vulkan 1.3 graphics device with sampled D32_SFLOAT depth");
+            "HDR metering and shadow maps require Vulkan 1.3 with graphics, compute and sampled D32_SFLOAT depth" :
+            "Shadow maps require a Vulkan 1.3 graphics device with sampled D32_SFLOAT depth");
     if (!physical_ && require_compute)
         throw std::runtime_error("HDR metering requires a Vulkan 1.3 graphics queue with compute support");
     if (!physical_)
@@ -366,23 +371,30 @@ void PilotRenderer::create_local_light(const PointLight& light)
     const LocalLightUniform uniform{{light.position.x, light.position.y, light.position.z,
         static_cast<float>(light.intensity_cd * pilot_pre_exposure)},
         {light.color.x, light.color.y, light.color.z, cone.outer_cosine},
-        {cone.direction.x, cone.direction.y, cone.direction.z, cone.inner_cosine}};
+        {cone.direction.x, cone.direction.y, cone.direction.z, cone.inner_cosine},
+        spot_shadow_ ? spot_shadow_->projection() : SpotShadowProjection{}};
     vulkan::create_host_buffer(physical_, device_, local_light_, sizeof(uniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     vulkan::upload_bytes(device_, local_light_, &uniform, sizeof(uniform));
 
-    constexpr VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
-        VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    constexpr std::array bindings{
+        VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+    };
+    const std::uint32_t descriptor_count = spot_shadow_ ? 2 : 1;
     auto layout = structure<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
-    layout.bindingCount = 1;
-    layout.pBindings = &binding;
+    layout.bindingCount = descriptor_count;
+    layout.pBindings = bindings.data();
     check(vkCreateDescriptorSetLayout(device_, &layout, nullptr, &local_light_layout_),
         "vkCreateDescriptorSetLayout (local light)");
 
-    constexpr VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1};
+    constexpr std::array sizes{
+        VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
+        VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1},
+    };
     auto pool = structure<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
     pool.maxSets = 1;
-    pool.poolSizeCount = 1;
-    pool.pPoolSizes = &size;
+    pool.poolSizeCount = descriptor_count;
+    pool.pPoolSizes = sizes.data();
     check(vkCreateDescriptorPool(device_, &pool, nullptr, &local_light_pool_), "vkCreateDescriptorPool (local light)");
 
     auto allocation = structure<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
@@ -392,19 +404,40 @@ void PilotRenderer::create_local_light(const PointLight& light)
     check(vkAllocateDescriptorSets(device_, &allocation, &local_light_set_), "vkAllocateDescriptorSets (local light)");
 
     const VkDescriptorBufferInfo buffer{local_light_.handle, 0, sizeof(uniform)};
-    auto write = structure<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
-    write.dstSet = local_light_set_;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    write.pBufferInfo = &buffer;
-    vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+    const VkDescriptorImageInfo shadow_depth{VK_NULL_HANDLE,
+        spot_shadow_ ? spot_shadow_->depth_view() : VK_NULL_HANDLE, vulkan::shadow_read_layout};
+    std::array writes{
+        structure<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET),
+        structure<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET),
+    };
+    writes[0].dstSet = local_light_set_;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    writes[0].pBufferInfo = &buffer;
+    writes[1].dstSet = local_light_set_;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    writes[1].pImageInfo = &shadow_depth;
+    vkUpdateDescriptorSets(device_, descriptor_count, writes.data(), 0, nullptr);
 }
 
 void PilotRenderer::create_pipeline(const std::filesystem::path& shader_directory)
 {
+    struct FragmentProgram
+    {
+        const char* filename;
+        const char* entry;
+    };
+    constexpr std::array programs{
+        FragmentProgram{"pilot.frag.spv", "PSMain"},
+        FragmentProgram{"pilot-shadowed.frag.spv", "PSShadowed"},
+        FragmentProgram{"pilot-spot-shadowed.frag.spv", "PSSpotShadowed"},
+        FragmentProgram{"pilot-all-shadowed.frag.spv", "PSSunAndSpotShadowed"},
+    };
+    const auto& program = programs[(sun_shadow_ ? 1u : 0u) + (spot_shadow_ ? 2u : 0u)];
     vertex_shader_ = vulkan::load_shader(device_, shader_directory / "pilot.vert.spv");
-    fragment_shader_ = vulkan::load_shader(device_, shader_directory /
-        (sun_shadow_ ? "pilot-shadowed.frag.spv" : "pilot.frag.spv"));
+    fragment_shader_ = vulkan::load_shader(device_, shader_directory / program.filename);
 
     const VkPushConstantRange constants{shader_stages, 0, sizeof(FrameConstants)};
     const std::array layouts{atmosphere_->descriptor_layout(), local_light_layout_,
@@ -416,8 +449,8 @@ void PilotRenderer::create_pipeline(const std::filesystem::path& shader_director
     layout.pPushConstantRanges = &constants;
     check(vkCreatePipelineLayout(device_, &layout, nullptr, &layout_), "vkCreatePipelineLayout");
 
-    pipeline_ = vulkan::create_mesh_pipeline(device_, vertex_shader_, fragment_shader_,
-        sun_shadow_ ? "PSShadowed" : "PSMain", layout_, color_format, depth_format);
+    pipeline_ = vulkan::create_mesh_pipeline(device_, vertex_shader_, fragment_shader_, program.entry, layout_,
+        color_format, depth_format);
 }
 
 void PilotRenderer::create_frame_commands()
@@ -500,6 +533,8 @@ void PilotRenderer::record_scene(const FrameConstants& frame)
 void PilotRenderer::capture(const FrameConstants& frame)
 {
     begin_frame_commands();
+    if (spot_shadow_)
+        spot_shadow_->record(command_, vertices_.handle, indices_.handle, index_count_);
     record_scene(frame);
     const auto to_copy = image_transition(color_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -646,16 +681,17 @@ std::optional<ExposureMeasurement> PilotRenderer::write_output(const std::filesy
 
 VulkanPreview PilotRenderer::run(const Scene& scene, const FrameConstants& frame,
     const std::filesystem::path& shader_directory, const std::filesystem::path& output, bool measure_exposure,
-    bool sun_shadows)
+    bool sun_shadows, bool spot_shadows)
 {
-    const bool shadowed = sun_shadows && has_direct_sunlight(frame);
+    const bool sun_shadowed = sun_shadows && has_direct_sunlight(frame);
+    const bool spot_shadowed = spot_shadows && scene.point_light.intensity_cd > 0;
     create_instance({});
-    create_device(false, shadowed);
+    create_device(false, sun_shadowed || spot_shadowed);
     create_frame_targets(VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
 
     const auto readback_bytes = static_cast<VkDeviceSize>(size_.width) * size_.height * 4 * sizeof(std::uint16_t);
     vulkan::create_host_buffer(physical_, device_, readback_, readback_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    initialize_scene(scene, shader_directory, shadowed);
+    initialize_scene(scene, shader_directory, sun_shadowed, spot_shadowed);
     capture(frame);
     return {device_name(), write_output(output, measure_exposure)};
 }
@@ -672,8 +708,13 @@ void PilotRenderer::upload_scene(const Scene& scene)
 }
 
 void PilotRenderer::initialize_scene(const Scene& scene, const std::filesystem::path& shader_directory,
-    bool sun_shadows)
+    bool sun_shadows, bool spot_shadows)
 {
+    if (spot_shadows)
+    {
+        spot_shadow_ = std::make_unique<vulkan::SpotShadowPass>(device_);
+        spot_shadow_->create(physical_, depth_format, scene.point_light, shader_directory);
+    }
     create_local_light(scene.point_light);
     upload_scene(scene);
     create_frame_commands();
@@ -831,9 +872,9 @@ std::ostream& operator<<(std::ostream& stream, const ExposureMeasurement& measur
 
 VulkanPreview render_vulkan_preview(const Scene& scene, const FrameConstants& frame, RenderSize size,
     const std::filesystem::path& shader_directory, const std::filesystem::path& output, bool measure_exposure,
-    bool sun_shadows)
+    bool sun_shadows, bool spot_shadows)
 {
-    return PilotRenderer(size).run(scene, frame, shader_directory, output, measure_exposure, sun_shadows);
+    return PilotRenderer(size).run(scene, frame, shader_directory, output, measure_exposure, sun_shadows, spot_shadows);
 }
 
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)

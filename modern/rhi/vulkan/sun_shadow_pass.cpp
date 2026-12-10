@@ -10,8 +10,6 @@ namespace
 {
 constexpr std::uint32_t tile_size = GAME_SA_SUN_SHADOW_TILE_SIZE;
 constexpr VkExtent2D extent{GAME_SA_SUN_SHADOW_CASCADES * tile_size, tile_size};
-constexpr auto depth_stages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-constexpr auto read_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 }
 
 SunShadowPass::~SunShadowPass()
@@ -60,7 +58,7 @@ void SunShadowPass::create(VkPhysicalDevice physical, VkFormat depth_format, con
     check(vkAllocateDescriptorSets(device_, &allocation, &descriptors_), "vkAllocateDescriptorSets (shadow)");
 
     const VkDescriptorBufferInfo uniform{projection_buffer_.handle, 0, sizeof(SunShadowCascades)};
-    const VkDescriptorImageInfo image{VK_NULL_HANDLE, depth_.view, read_layout};
+    const VkDescriptorImageInfo image{VK_NULL_HANDLE, depth_.view, shadow_read_layout};
     std::array writes{
         structure<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET),
         structure<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET),
@@ -102,28 +100,7 @@ void SunShadowPass::record(VkCommandBuffer command, VkBuffer vertices, VkBuffer 
     else if (depth_ready_)
         return;
 
-    constexpr auto attachment_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    const auto to_depth = image_transition(depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT,
-        depth_ready_ ? read_layout : VK_IMAGE_LAYOUT_UNDEFINED, attachment_layout,
-        depth_ready_ ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
-        depth_ready_ ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : VK_ACCESS_2_NONE, depth_stages,
-        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-    auto dependency = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
-    dependency.imageMemoryBarrierCount = 1;
-    dependency.pImageMemoryBarriers = &to_depth;
-    vkCmdPipelineBarrier2(command, &dependency);
-
-    auto depth = structure<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
-    depth.imageView = depth_.view;
-    depth.imageLayout = attachment_layout;
-    depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    depth.clearValue.depthStencil = {0, 0};
-    auto scope = structure<VkRenderingInfo>(VK_STRUCTURE_TYPE_RENDERING_INFO);
-    scope.renderArea = {{0, 0}, extent};
-    scope.layerCount = 1;
-    scope.pDepthAttachment = &depth;
-    vkCmdBeginRendering(command, &scope);
+    begin_shadow_depth(command, depth_, extent, depth_ready_);
     if (lit)
     {
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
@@ -139,13 +116,7 @@ void SunShadowPass::record(VkCommandBuffer command, VkBuffer vertices, VkBuffer 
             vkCmdDrawIndexed(command, index_count, 1, 0, 0, 0);
         }
     }
-    vkCmdEndRendering(command);
-
-    const auto to_sample = image_transition(depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, attachment_layout, read_layout,
-        depth_stages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    dependency.pImageMemoryBarriers = &to_sample;
-    vkCmdPipelineBarrier2(command, &dependency);
+    end_shadow_depth(command, depth_);
     depth_ready_ = true;
 }
 }
