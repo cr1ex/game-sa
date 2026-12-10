@@ -63,7 +63,7 @@ public:
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
     void start_window(const Scene& scene, const std::filesystem::path& shader_directory,
         std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface,
-        bool measure_exposure, bool auto_exposure, bool sun_shadows);
+        bool measure_exposure, bool auto_exposure, bool sun_shadows, bool spot_shadows);
     VulkanWindowFrame draw_window(const Camera& camera, RenderSize requested_size, double solar_hour,
         std::chrono::nanoseconds visible_time);
     std::uint32_t swapchain_generation() const { return swapchain_generation_; }
@@ -78,7 +78,7 @@ private:
     void create_pipeline(const std::filesystem::path& shader_directory);
     void upload_scene(const Scene& scene);
     void initialize_scene(const Scene& scene, const std::filesystem::path& shader_directory, bool sun_shadows,
-        bool spot_shadows = false);
+        bool spot_shadows);
     void create_frame_commands();
     void begin_frame_commands();
     void record_scene(const FrameConstants& frame);
@@ -533,8 +533,6 @@ void PilotRenderer::record_scene(const FrameConstants& frame)
 void PilotRenderer::capture(const FrameConstants& frame)
 {
     begin_frame_commands();
-    if (spot_shadow_)
-        spot_shadow_->record(command_, vertices_.handle, indices_.handle, index_count_);
     record_scene(frame);
     const auto to_copy = image_transition(color_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -729,8 +727,11 @@ void PilotRenderer::initialize_scene(const Scene& scene, const std::filesystem::
 
     begin_frame_commands();
     atmosphere_->record_upload(command_);
+    // The spotlight and its casters are static for the lifetime of the scene.
+    if (spot_shadow_)
+        spot_shadow_->record(command_, vertices_.handle, indices_.handle, index_count_);
     submit();
-    check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, 30'000'000'000), "vkWaitForFences (atmosphere upload)");
+    check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, 30'000'000'000), "vkWaitForFences (scene initialization)");
     submitted_ = false;
     atmosphere_->release_upload();
 }
@@ -745,7 +746,7 @@ std::string PilotRenderer::device_name() const
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
 void PilotRenderer::start_window(const Scene& scene, const std::filesystem::path& shader_directory,
     std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface,
-    bool measure_exposure, bool auto_exposure, bool sun_shadows)
+    bool measure_exposure, bool auto_exposure, bool sun_shadows, bool spot_shadows)
 {
     create_instance(extensions);
     surface_ = create_surface(instance_);
@@ -753,8 +754,9 @@ void PilotRenderer::start_window(const Scene& scene, const std::filesystem::path
         throw std::runtime_error("Vulkan platform did not create a surface");
     measure_exposure_ = measure_exposure;
     auto_exposure_ = auto_exposure;
-    create_device(measure_exposure || auto_exposure, sun_shadows);
-    initialize_scene(scene, shader_directory, sun_shadows);
+    const bool spot_shadowed = spot_shadows && scene.point_light.intensity_cd > 0;
+    create_device(measure_exposure || auto_exposure, sun_shadows || spot_shadowed);
+    initialize_scene(scene, shader_directory, sun_shadows, spot_shadowed);
     const auto semaphore = structure<VkSemaphoreCreateInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
     check(vkCreateSemaphore(device_, &semaphore, nullptr, &image_ready_), "vkCreateSemaphore (acquire)");
     shader_directory_ = shader_directory;
@@ -885,11 +887,11 @@ struct VulkanWindowRenderer::Impl
 
 VulkanWindowRenderer::VulkanWindowRenderer(const Scene& scene, const std::filesystem::path& shader_directory,
     std::span<const char* const> instance_extensions, const CreateSurface& create_surface,
-    bool measure_exposure, bool auto_exposure, bool sun_shadows)
+    bool measure_exposure, bool auto_exposure, bool sun_shadows, bool spot_shadows)
     : impl_(std::make_unique<Impl>())
 {
     impl_->renderer.start_window(scene, shader_directory, instance_extensions, create_surface, measure_exposure,
-        auto_exposure, sun_shadows);
+        auto_exposure, sun_shadows, spot_shadows);
 }
 
 VulkanWindowRenderer::~VulkanWindowRenderer() = default;

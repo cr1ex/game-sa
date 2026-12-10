@@ -231,8 +231,8 @@ int main(int argc, char** argv)
             throw std::invalid_argument("--point-light-kelvin requires --point-light");
         if (options.spot_cone && !options.point_light)
             throw std::invalid_argument("--spot-cone requires --point-light");
-        if (options.spot_shadows && (!options.spot_cone || options.output.empty()))
-            throw std::invalid_argument("--spot-shadows requires --spot-cone and offscreen --output");
+        if (options.spot_shadows && (!options.spot_cone || (!options.window && options.output.empty())))
+            throw std::invalid_argument("--spot-shadows requires --spot-cone with either --window or --output");
         if (options.spot_shadows && options.spot_cone->outer_cosine <= 0)
             throw std::invalid_argument("--spot-shadows requires an outer half-angle below 90 degrees");
         if (options.point_light && !options.window && options.output.empty())
@@ -260,7 +260,8 @@ int main(int argc, char** argv)
         if (options.window)
         {
             game_sa::run_pilot_window(scene, options.size, options.hour, options.time_scale,
-                GAME_SA_SHADER_DIRECTORY, options.measure_exposure, options.auto_exposure, options.sun_shadows);
+                GAME_SA_SHADER_DIRECTORY, options.measure_exposure, options.auto_exposure, options.sun_shadows,
+                options.spot_shadows);
             return 0;
         }
 #endif

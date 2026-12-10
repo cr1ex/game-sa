@@ -8,20 +8,24 @@ import tempfile
 from vulkan_atmosphere import HEIGHT, WIDTH, gray_vertices, pixel, render, write_fixture
 
 
+SPOTLIGHT = ("--point-light", "0", "2", "3", "600000", "--point-light-kelvin", "2856",
+             "--spot-cone", "0", "-1", "-1", "22", "40")
+SOLAR_SHADOW_Y = 0.875  # Normalized image row under the blocker at noon.
+
+
 def write_spot_shadow_scene(path):
     ground = [(-4, 0, -2), (4, 0, -2), (4, 0, 6), (-4, 0, 6)]
-    # The beam travels from (0, 2, 3) through the blocker at (0, 1, 2) to the card at (0, 0, 1).
-    blocker = [(x, 1, z) for x, z in ((-0.24, 1.8), (0.24, 1.8), (0.24, 2.2), (-0.24, 2.2))]
+    # The beam passes through (0, 0.6, 1.6) to the card at (0, 0, 1).
+    # At noon the same blocker casts a separate solar shadow toward the bottom of the frame.
+    blocker = [(x, 0.6, z) for x, z in ((-0.24, 1.4), (0.24, 1.4), (0.24, 1.8), (-0.24, 1.8))]
     write_fixture(path, 4, gray_vertices(ground + blocker),
                   (0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6), target_height=0)
 
 
 def verify(pilot, scene, hour, *solar_flags):
-    spotlight = ("--point-light", "0", "2", "3", "600000", "--point-light-kelvin", "2856",
-                 "--spot-cone", "0", "-1", "-1", "22", "40")
     environment, _ = render(pilot, scene, hour, *solar_flags)
-    lit, _ = render(pilot, scene, hour, *solar_flags, *spotlight)
-    shadowed, log = render(pilot, scene, hour, *solar_flags, *spotlight, "--spot-shadows")
+    lit, _ = render(pilot, scene, hour, *solar_flags, *SPOTLIGHT)
+    shadowed, log = render(pilot, scene, hour, *solar_flags, *SPOTLIGHT, "--spot-shadows")
     if "EV100 15" not in log:
         raise RuntimeError(f"Expected fixed exposure for the spotlight shadow test\n{log}")
 
@@ -41,6 +45,13 @@ def verify(pilot, scene, hour, *solar_flags):
 
     print(f"Spotlight shadow at {hour} h: centered sRGB {before} to {after}, "
           f"environment {background}, open ground {open_lit} to {open_shadowed}.")
+    if solar_flags:
+        spot_only, _ = render(pilot, scene, hour, *SPOTLIGHT, "--spot-shadows")
+        y = int(HEIGHT * SOLAR_SHADOW_Y)
+        unshadowed_sun, solar_shadow = (pixel(image, center, y) for image in (spot_only, shadowed))
+        if sum(unshadowed_sun) - sum(solar_shadow) < 20:
+            raise RuntimeError(f"The solar cascade failed to cast a distinct shadow: {unshadowed_sun} to {solar_shadow}")
+        print(f"Separate solar shadow at {hour} h: sRGB {unshadowed_sun} to {solar_shadow}.")
 
 
 def main():

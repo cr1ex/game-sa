@@ -92,13 +92,17 @@ The shader reads the light record from a scene uniform buffer shared by the two 
 ```sh
 build/modern-vulkan/world_pilot --hour 0 --time-scale 0 --point-light 0 3 0 120000 \
   --point-light-kelvin 2856 --spot-cone 0 -1 0 15 40 --spot-shadows --output spotlight-shadowed.ppm
+build/modern-window/world_pilot --window --hour 12 --time-scale 0 --point-light 0 3 0 120000 \
+  --point-light-kelvin 2856 --spot-cone 0 -1 0 15 40 --spot-shadows --sun-shadows
 ```
 
-`--spot-shadows` enables a perspective 1024 × 1024 reversed-Z D32 map for one spotlight in an offscreen capture.
+`--spot-shadows` enables a perspective 1024 × 1024 reversed-Z D32 map for one spotlight in either Vulkan mode.
 The projection uses a 2 cm near plane and covers the outer cone. It requires an outer half-angle below 90°.
 The material shader applies 2 × 2 PCF to the direct spotlight contribution. Sunlight, skylight and emissive
-surfaces keep their own contributions. Use `--sun-shadows` alongside it to capture both types of shadow.
-The offscreen test checks a blocked and an open part of a gray card at EV100 15.
+surfaces keep their own contributions. Add `--sun-shadows` to render both types of shadow together.
+The spotlight map is rendered once when the static scene is initialized and survives swapchain recreation.
+At EV100 15 the offscreen test checks the two shadows and an open part of a gray card. The X11 test compares
+those pixels with the offscreen capture before and after resizing, hiding and restoring the window.
 
 ### Capture solar shadows
 

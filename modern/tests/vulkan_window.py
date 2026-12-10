@@ -13,7 +13,10 @@ import sys
 import tempfile
 import time
 
-from vulkan_atmosphere import HEIGHT, WIDTH, exposure_report, point_light_above_card, render, write_gray_card, write_night_meter
+from vulkan_atmosphere import (
+    HEIGHT, WIDTH, exposure_report, pixel, point_light_above_card, render, write_gray_card, write_night_meter,
+)
+from vulkan_spot_shadows import SOLAR_SHADOW_Y, SPOTLIGHT, write_spot_shadow_scene
 from vulkan_sun_shadows import write_shadow_scene
 
 
@@ -121,17 +124,25 @@ def read_preview(preview, width, height):
     return data, peak_offset
 
 
-def compare_window(x11, display, window, reference, width, height):
+def compare_window(x11, display, window, reference, width, height, probes):
     data, peak_offset = reference
     image = x11.get_image(display, window, 0, 0, width, height, c.c_ulong(-1), 2)
     if not image:
         return None
+
+    def rgb_at(x, y):
+        texel = x11.pixel(image, x, y)
+        return tuple((texel >> shift) & 255 for shift in (16, 8, 0))
+
     colors, total_difference, channels = set(), 0, 0
     try:
+        for u, v in probes:
+            x, y = int(u * width), int(v * height)
+            if max(abs(a - b) for a, b in zip(rgb_at(x, y), pixel(data, x, y, width))) > 2:
+                return None
         for y in range(3, height, 7):
             for x in range(3, width, 7):
-                texel = x11.pixel(image, x, y)
-                rgb = tuple((texel >> shift) & 255 for shift in (16, 8, 0))
+                rgb = rgb_at(x, y)
                 colors.add(rgb)
                 offset = 3 * (y * width + x)
                 total_difference += sum(abs(a - b) for a, b in zip(rgb, data[offset:offset + 3]))
@@ -158,7 +169,7 @@ def check_close(x11, display, window, app, log):
         raise RuntimeError(f"Vulkan presentation failed (exit {status})\n{output}")
 
 
-def check_frozen_presentation(command, workspace, env, display, x11, hour, resizes=0):
+def check_frozen_presentation(command, workspace, env, display, x11, hour, resizes=0, probes=()):
     command = [*command, "--hour", hour, "--time-scale", "0"]
     preview = workspace / "reference.ppm"
 
@@ -170,7 +181,7 @@ def check_frozen_presentation(command, workspace, env, display, x11, hour, resiz
     reference = capture(480, 270)
     log = workspace / "presentation.log"
     app = start_window(command, workspace, env, log)
-    features = ("--sun-shadows", "--point-light", "--point-light-kelvin", "--spot-cone")
+    features = ("--sun-shadows", "--point-light", "--point-light-kelvin", "--spot-cone", "--spot-shadows")
     label = "".join(f" {flag}" for flag in features if flag in command)
 
     def latest_drawable():
@@ -183,12 +194,15 @@ def check_frozen_presentation(command, workspace, env, display, x11, hour, resiz
             return draw[0] if draw and draw[0] > previous and draw[1:] == (width, height) else None
         return await_result(checked, f"No swapchain output for {width} x {height}", app, log)
 
+    def expect_pixels(reference, width, height):
+        return await_result(lambda: compare_window(x11, display, window, reference, width, height, probes),
+                            f"Presented pixels disagree with the offscreen capture at {width} x {height}", app, log)
+
     try:
         generation = expect_drawable(480, 270)
         window = await_result(lambda: x11.find_pilot(display), "SDL window did not appear", app, log)
         x11.sync(display, 0)
-        difference = await_result(lambda: compare_window(x11, display, window, reference, 480, 270),
-                                  "Presented pixels disagree with the offscreen capture", app, log)
+        difference = expect_pixels(reference, 480, 270)
         print(f"GPU presentation{label} at {hour} h agrees with offscreen capture, mean error {difference:.4f}/255")
         if not resizes:
             check_close(x11, display, window, app, log)
@@ -210,8 +224,7 @@ def check_frozen_presentation(command, workspace, env, display, x11, hour, resiz
         x11.sync(display, 0)
         expect_drawable(490, 300, generation)
         restored_reference = capture(490, 300)
-        difference = await_result(lambda: compare_window(x11, display, window, restored_reference, 490, 300),
-                                  "Restored pixels disagree with the resized offscreen capture", app, log)
+        difference = expect_pixels(restored_reference, 490, 300)
 
         check_close(x11, display, window, app, log)
         print(f"{resizes} resizes, hide and restore{label} passed, mean error {difference:.4f}/255")
@@ -387,6 +400,14 @@ def exercise(args, workspace, display_name, x11, display):
         check_frozen_presentation([*lit_card, *point_light_above_card(1, kelvin)], workspace, env, display, x11, "0")
     spotlight = [*lit_card, *point_light_above_card(1, 2856), "--spot-cone", "0", "-2", "0", "15", "40"]
     check_frozen_presentation(spotlight, workspace, env, display, x11, "0")
+    blocker = workspace / "spot-blocker.gsa"
+    write_spot_shadow_scene(blocker)
+    spot_shadows = [args.pilot, "--scene-pack", blocker, "--width", str(WIDTH), "--height", str(HEIGHT),
+                    *SPOTLIGHT, "--spot-shadows"]
+    spot_probes = ((0.5, 0.5), (0.64, 0.5))
+    check_frozen_presentation(spot_shadows, workspace, env, display, x11, "0", probes=spot_probes)
+    check_frozen_presentation([*spot_shadows, "--sun-shadows"], workspace, env, display, x11, "12",
+                              resizes=4, probes=(*spot_probes, (0.5, SOLAR_SHADOW_Y)))
     check_adaptive_sunset(args.pilot, gray, env, display, x11)
     check_exposure_meter(args.pilot, gray, env, display, x11, "12", resize=True)
     check_exposure_meter(args.pilot, gray, env, display, x11, "0", resize=False)
