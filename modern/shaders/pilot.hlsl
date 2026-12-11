@@ -2,6 +2,7 @@
 #include "atmosphere.hlsli"
 #include "spot_shadow.hlsli"
 #include "sun_shadow.hlsli"
+#include "../render/ggx_constants.h"
 
 struct LocalLightUniform
 {
@@ -118,7 +119,7 @@ float3 directResponse(Surface surface, float3 n, float3 v, float3 l, float3 f0)
     float noH = saturate(dot(n, h));
     float voH = saturate(dot(v, h));
 
-    float alpha = max(surface.roughness * surface.roughness, 0.0025);
+    float alpha = max(surface.roughness * surface.roughness, GAME_SA_GGX_MIN_ALPHA);
     float a2 = alpha * alpha;
     float denom = noH * noH * (a2 - 1) + 1;
     float distribution = a2 / (pi * denom * denom);

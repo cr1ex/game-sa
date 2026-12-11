@@ -52,6 +52,25 @@ a flat neutral 18% card at noon, low sun and midnight and print the measured pix
 ctest --test-dir build/modern-vulkan -R modern_vulkan_atmosphere -V
 ```
 
+### Bake the GGX BRDF table
+
+```sh
+cmake --build build/modern-headless --target bake_ggx_brdf
+build/modern-headless/bake_ggx_brdf build/ggx-brdf.rg16f
+ctest --test-dir build/modern-headless -R modern_ggx_brdf_lut -V
+```
+
+The baker writes a headerless 64 KiB texture in row-major order. Each of its 128 × 128 texels
+contains two little-endian binary16 channels, ready for `VK_FORMAT_R16G16_SFLOAT`.
+Columns increase with `N·V` and rows increase with perceptual roughness. Texel `(x, y)`
+evaluates the BRDF at `((x + 0.5) / 128, (y + 0.5) / 128)`.
+In split-sum IBL, multiply prefiltered radiance by `F0 × R + G`.
+
+The two channels integrate the Schlick Fresnel basis with height-correlated Smith visibility and the
+same GGX roughness floor as the direct shader. The baker samples 2048 GGX visible normals per texel.
+CTest checks byte reproducibility, energy bounds, the mirror limit and eight texels against direct
+hemisphere quadrature. [Sampling the GGX Distribution of Visible Normals](https://jcgt.org/published/0007/04/01/)
+
 ### Calibrate a point light
 
 ```sh
