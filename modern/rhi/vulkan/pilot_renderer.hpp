@@ -43,7 +43,13 @@ struct VulkanPreview
     std::optional<ExposureMeasurement> exposure;
 };
 
+struct ReferenceIbl
+{
+    std::filesystem::path brdf_lut;
+    float luminance_cd_m2 = 0;
+};
+
 VulkanPreview render_vulkan_preview(const Scene& scene, const FrameConstants& frame, RenderSize size,
     const std::filesystem::path& shader_directory, const std::filesystem::path& output, bool measure_exposure,
-    bool sun_shadows = false, bool spot_shadows = false);
+    bool sun_shadows = false, bool spot_shadows = false, const ReferenceIbl& reference_ibl = {});
 }

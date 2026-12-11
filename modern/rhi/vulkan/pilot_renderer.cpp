@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "rhi/vulkan/pilot_renderer.hpp"
+#include "render/ggx_constants.h"
 #include "rhi/vulkan/atmosphere_pass.hpp"
 #include "rhi/vulkan/common.hpp"
 #include "rhi/vulkan/spot_shadow_pass.hpp"
@@ -38,6 +39,8 @@ using vulkan::structure;
 
 constexpr auto color_format = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr auto depth_format = VK_FORMAT_D32_SFLOAT;
+constexpr auto brdf_format = VK_FORMAT_R16G16_SFLOAT;
+constexpr VkExtent2D brdf_extent{GAME_SA_BRDF_LUT_SIZE, GAME_SA_BRDF_LUT_SIZE};
 constexpr auto shader_stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
 struct alignas(16) LocalLightUniform
@@ -59,7 +62,8 @@ public:
     ~PilotRenderer();
 
     VulkanPreview run(const Scene& scene, const FrameConstants& frame, const std::filesystem::path& shader_directory,
-        const std::filesystem::path& output, bool measure_exposure, bool sun_shadows, bool spot_shadows);
+        const std::filesystem::path& output, bool measure_exposure, bool sun_shadows, bool spot_shadows,
+        const ReferenceIbl& reference_ibl);
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
     void start_window(const Scene& scene, const std::filesystem::path& shader_directory,
         std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface,
@@ -72,11 +76,13 @@ public:
 
 private:
     void create_instance(std::span<const char* const> extensions);
-    void create_device(bool require_compute = false, bool require_sampleable_depth = false);
+    void create_device(bool require_compute = false, bool require_sampleable_depth = false,
+        bool require_brdf_lut = false);
     void create_frame_targets(VkImageUsageFlags color_usage);
     void create_local_light(const PointLight& light);
     void create_pipeline(const std::filesystem::path& shader_directory);
     void upload_scene(const Scene& scene);
+    void load_brdf_lut(const std::filesystem::path& path);
     void initialize_scene(const Scene& scene, const std::filesystem::path& shader_directory, bool sun_shadows,
         bool spot_shadows);
     void create_frame_commands();
@@ -99,6 +105,8 @@ private:
     Buffer readback_;
     Image color_;
     Image depth_;
+    Image brdf_lut_;
+    Buffer brdf_staging_;
     std::unique_ptr<vulkan::AtmospherePass> atmosphere_;
     std::unique_ptr<vulkan::SunShadowPass> sun_shadow_;
     std::unique_ptr<vulkan::SpotShadowPass> spot_shadow_;
@@ -152,6 +160,8 @@ PilotRenderer::~PilotRenderer()
         vkDestroyShaderModule(device_, fragment_shader_, nullptr);
 
         atmosphere_.reset();
+        vulkan::destroy_image(device_, brdf_lut_);
+        vulkan::destroy_buffer(device_, brdf_staging_);
         sun_shadow_.reset();
         vkDestroyDescriptorPool(device_, local_light_pool_, nullptr);
         vkDestroyDescriptorSetLayout(device_, local_light_layout_, nullptr);
@@ -222,7 +232,7 @@ void PilotRenderer::create_instance(std::span<const char* const> extensions)
     check(vkCreateInstance(&instance_info, nullptr, &instance_), "vkCreateInstance");
 }
 
-void PilotRenderer::create_device(bool require_compute, bool require_sampleable_depth)
+void PilotRenderer::create_device(bool require_compute, bool require_sampleable_depth, bool require_brdf_lut)
 {
     std::uint32_t count = 0;
     check(vkEnumeratePhysicalDevices(instance_, &count, nullptr), "vkEnumeratePhysicalDevices");
@@ -239,6 +249,8 @@ void PilotRenderer::create_device(bool require_compute, bool require_sampleable_
         VK_FORMAT_FEATURE_TRANSFER_DST_BIT | (surface_ ? 0 : VK_FORMAT_FEATURE_TRANSFER_SRC_BIT);
     const VkFormatFeatureFlags depth_features = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
         (require_sampleable_depth ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT : 0);
+    constexpr VkFormatFeatureFlags brdf_features = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     for (VkPhysicalDevice candidate : devices)
     {
         VkPhysicalDeviceProperties properties{};
@@ -257,7 +269,8 @@ void PilotRenderer::create_device(bool require_compute, bool require_sampleable_
         vkGetPhysicalDeviceFeatures2(candidate, &features);
         if (!modern_features.dynamicRendering || !modern_features.synchronization2 ||
             !supports_format(candidate, color_format, color_features) ||
-            !supports_format(candidate, depth_format, depth_features))
+            !supports_format(candidate, depth_format, depth_features) ||
+            (require_brdf_lut && !supports_format(candidate, brdf_format, brdf_features)))
             continue;
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
         if (surface_ && !supports_swapchain(candidate))
@@ -310,6 +323,8 @@ void PilotRenderer::create_device(bool require_compute, bool require_sampleable_
         best_rank = device_rank(properties.deviceType);
     }
 
+    if (!physical_ && require_brdf_lut)
+        throw std::runtime_error("Reference IBL requires a suitable Vulkan 1.3 graphics device with filterable R16G16_SFLOAT");
     if (!physical_ && require_sampleable_depth)
         throw std::runtime_error(require_compute ?
             "HDR metering and shadow maps require Vulkan 1.3 with graphics, compute and sampled D32_SFLOAT depth" :
@@ -677,20 +692,57 @@ std::optional<ExposureMeasurement> PilotRenderer::write_output(const std::filesy
     return exposure;
 }
 
+void PilotRenderer::load_brdf_lut(const std::filesystem::path& path)
+{
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+        throw std::runtime_error("Could not open the GGX BRDF table " + path.string());
+
+    std::array<std::uint16_t, brdf_extent.width * brdf_extent.height * 2> coefficients;
+    constexpr auto bytes = coefficients.size() * sizeof(std::uint16_t);
+    if (!input.read(reinterpret_cast<char*>(coefficients.data()), bytes) ||
+        input.peek() != std::char_traits<char>::eof() || input.bad())
+        throw std::runtime_error("GGX BRDF table must contain exactly " + std::to_string(bytes) + " bytes");
+
+    const auto* encoded = reinterpret_cast<const unsigned char*>(coefficients.data());
+    for (std::size_t i = 0; i < coefficients.size(); ++i)
+        coefficients[i] = static_cast<std::uint16_t>(encoded[2 * i] | (encoded[2 * i + 1] << 8));
+    for (std::size_t i = 0; i < coefficients.size(); i += 2)
+    {
+        const auto a = coefficients[i];
+        const auto b = coefficients[i + 1];
+        // Binary16 encodings from zero through one are ordered and contain no NaNs.
+        if (a > 0x3c00 || b > 0x3c00 || half_to_float(a) + half_to_float(b) > 1.0005f)
+            throw std::runtime_error("Invalid GGX BRDF coefficients at texel " + std::to_string(i / 2));
+    }
+    vulkan::create_image(physical_, device_, brdf_lut_, brdf_extent, brdf_format,
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    vulkan::create_host_buffer(physical_, device_, brdf_staging_, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    vulkan::upload_bytes(device_, brdf_staging_, coefficients.data(), bytes);
+}
+
 VulkanPreview PilotRenderer::run(const Scene& scene, const FrameConstants& frame,
     const std::filesystem::path& shader_directory, const std::filesystem::path& output, bool measure_exposure,
-    bool sun_shadows, bool spot_shadows)
+    bool sun_shadows, bool spot_shadows, const ReferenceIbl& reference_ibl)
 {
     const bool sun_shadowed = sun_shadows && has_direct_sunlight(frame);
     const bool spot_shadowed = spot_shadows && scene.point_light.intensity_cd > 0;
+    const bool reference_ibl_enabled = !reference_ibl.brdf_lut.empty();
+    if (!std::isfinite(reference_ibl.luminance_cd_m2) || reference_ibl.luminance_cd_m2 < 0 ||
+        (reference_ibl.luminance_cd_m2 > 0 && !reference_ibl_enabled))
+        throw std::invalid_argument("Reference IBL needs non-negative finite luminance and a GGX BRDF table");
     create_instance({});
-    create_device(false, sun_shadowed || spot_shadowed);
+    create_device(false, sun_shadowed || spot_shadowed, reference_ibl_enabled);
+    if (reference_ibl_enabled)
+        load_brdf_lut(reference_ibl.brdf_lut);
     create_frame_targets(VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
 
     const auto readback_bytes = static_cast<VkDeviceSize>(size_.width) * size_.height * 4 * sizeof(std::uint16_t);
     vulkan::create_host_buffer(physical_, device_, readback_, readback_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     initialize_scene(scene, shader_directory, sun_shadowed, spot_shadowed);
-    capture(frame);
+    auto capture_frame = frame;
+    capture_frame.reference_ibl_radiance = static_cast<float>(reference_ibl.luminance_cd_m2 * pilot_pre_exposure);
+    capture(capture_frame);
     return {device_name(), write_output(output, measure_exposure)};
 }
 
@@ -722,10 +774,12 @@ void PilotRenderer::initialize_scene(const Scene& scene, const std::filesystem::
         sun_shadow_->create(physical_, depth_format, scene, shader_directory);
     }
     atmosphere_ = std::make_unique<vulkan::AtmospherePass>(device_);
-    atmosphere_->create(physical_, shader_directory, color_format, depth_format);
+    atmosphere_->create(physical_, shader_directory, color_format, depth_format, brdf_lut_.view);
     create_pipeline(shader_directory);
 
     begin_frame_commands();
+    if (brdf_lut_.image)
+        vulkan::record_sampled_color_upload(command_, brdf_staging_, brdf_lut_, brdf_extent);
     atmosphere_->record_upload(command_);
     // The spotlight and its casters are static for the lifetime of the scene.
     if (spot_shadow_)
@@ -734,6 +788,7 @@ void PilotRenderer::initialize_scene(const Scene& scene, const std::filesystem::
     check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, 30'000'000'000), "vkWaitForFences (scene initialization)");
     submitted_ = false;
     atmosphere_->release_upload();
+    vulkan::destroy_buffer(device_, brdf_staging_);
 }
 
 std::string PilotRenderer::device_name() const
@@ -874,9 +929,10 @@ std::ostream& operator<<(std::ostream& stream, const ExposureMeasurement& measur
 
 VulkanPreview render_vulkan_preview(const Scene& scene, const FrameConstants& frame, RenderSize size,
     const std::filesystem::path& shader_directory, const std::filesystem::path& output, bool measure_exposure,
-    bool sun_shadows, bool spot_shadows)
+    bool sun_shadows, bool spot_shadows, const ReferenceIbl& reference_ibl)
 {
-    return PilotRenderer(size).run(scene, frame, shader_directory, output, measure_exposure, sun_shadows, spot_shadows);
+    return PilotRenderer(size).run(scene, frame, shader_directory, output, measure_exposure, sun_shadows, spot_shadows,
+        reference_ibl);
 }
 
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)

@@ -13,6 +13,7 @@ struct LocalLightUniform
 };
 
 [[vk::binding(0, 1)]] ConstantBuffer<LocalLightUniform> localLight;
+[[vk::binding(5, 0)]] Texture2D<float2> brdfLut;
 [[vk::binding(1, 1)]] Texture2D<float> spotShadowDepth;
 [[vk::binding(0, 2)]] ConstantBuffer<SunShadowCascades> sunCascades;
 [[vk::binding(1, 2)]] Texture2D<float> sunShadowDepth;
@@ -151,6 +152,13 @@ float4 shadeSurface(Surface surface, bool sunShadows, bool spotShadows)
     LightAlongRay air = integrateAir(viewRay, sun, height, min(viewDistance * 0.001, mediumEnd), 3, true);
     float3 radiance = (direct + ambient + surface.emissive) * air.transmission +
         air.radiance * frame.sunDirectionAndIntensity.w;
+    [branch]
+    if (frame.referenceIblRadiance > 0)
+    {
+        float2 scaleBias = brdfLut.SampleLevel(atmosphereSampler, float2(saturate(dot(n, v)), surface.roughness), 0);
+        float3 reflected = frame.referenceIblRadiance * (f0 * scaleBias.x + scaleBias.y);
+        radiance = min(radiance + reflected * air.transmission, 65504.0);
+    }
     [branch]
     if (localLight.positionAndIntensity.w > 0)
     {

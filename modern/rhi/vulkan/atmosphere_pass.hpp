@@ -17,7 +17,7 @@ public:
     ~AtmospherePass();
 
     void create(VkPhysicalDevice physical, const std::filesystem::path& shader_directory,
-        VkFormat scene_color, VkFormat scene_depth);
+        VkFormat scene_color, VkFormat scene_depth, VkImageView brdf_lut);
     VkDescriptorSetLayout descriptor_layout() const { return descriptor_layout_; }
     VkDescriptorSet descriptors() const { return descriptors_; }
 
@@ -27,7 +27,7 @@ public:
     void record_background(VkCommandBuffer command, const FrameConstants& frame) const;
 
 private:
-    void create_descriptors();
+    void create_descriptors(VkImageView brdf_lut);
     void record_lookup(VkCommandBuffer command, const Image& image, VkExtent2D extent,
         VkPipeline pipeline, const FrameConstants& frame) const;
     void draw(VkCommandBuffer command, VkPipeline pipeline, const FrameConstants& frame) const;

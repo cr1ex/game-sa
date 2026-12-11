@@ -16,7 +16,7 @@
 
 namespace
 {
-constexpr std::size_t extent = 128;
+constexpr std::size_t extent = GAME_SA_BRDF_LUT_SIZE;
 constexpr std::size_t sample_count = 2'048;
 using LutBytes = std::array<std::uint8_t, extent * extent * 4>;
 

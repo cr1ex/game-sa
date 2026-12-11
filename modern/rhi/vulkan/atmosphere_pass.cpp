@@ -72,7 +72,7 @@ AtmospherePass::~AtmospherePass()
 }
 
 void AtmospherePass::create(VkPhysicalDevice physical, const std::filesystem::path& shader_directory,
-    VkFormat scene_color, VkFormat scene_depth)
+    VkFormat scene_color, VkFormat scene_depth, VkImageView brdf_lut)
 {
     constexpr auto raster_lookup_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     create_image(physical, device_, transmittance_, transmittance_size, lookup_format,
@@ -94,7 +94,7 @@ void AtmospherePass::create(VkPhysicalDevice physical, const std::filesystem::pa
     const auto bytes = packed.size() * sizeof(PackedTexel);
     create_host_buffer(physical, device_, staging_, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     upload_bytes(device_, staging_, packed.data(), bytes);
-    create_descriptors();
+    create_descriptors(brdf_lut);
 
     const VkPushConstantRange constants{frame_stages, 0, sizeof(FrameConstants)};
     auto layout = structure<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
@@ -120,7 +120,7 @@ void AtmospherePass::create(VkPhysicalDevice physical, const std::filesystem::pa
         "PSBackground", layout_, scene_color, scene_depth);
 }
 
-void AtmospherePass::create_descriptors()
+void AtmospherePass::create_descriptors(VkImageView brdf_lut)
 {
     auto info = structure<VkSamplerCreateInfo>(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO);
     info.magFilter = VK_FILTER_LINEAR;
@@ -132,12 +132,13 @@ void AtmospherePass::create_descriptors()
     check(vkCreateSampler(device_, &info, nullptr, &sampler_), "vkCreateSampler (sky)");
 
     constexpr auto fragment_stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    constexpr std::array<VkDescriptorSetLayoutBinding, 5> bindings{{
+    constexpr std::array<VkDescriptorSetLayoutBinding, 6> bindings{{
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment_stage, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, fragment_stage, nullptr},
         {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment_stage, nullptr},
         {3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment_stage, nullptr},
         {4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment_stage, nullptr},
+        {5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment_stage, nullptr},
     }};
     auto layout = structure<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
     layout.bindingCount = static_cast<std::uint32_t>(bindings.size());
@@ -145,7 +146,7 @@ void AtmospherePass::create_descriptors()
     check(vkCreateDescriptorSetLayout(device_, &layout, nullptr, &descriptor_layout_), "vkCreateDescriptorSetLayout (sky)");
 
     const std::array<VkDescriptorPoolSize, 2> sizes{{
-        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 4}, {VK_DESCRIPTOR_TYPE_SAMPLER, 1},
+        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 5}, {VK_DESCRIPTOR_TYPE_SAMPLER, 1},
     }};
     auto pool = structure<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
     pool.maxSets = 1;
@@ -165,6 +166,8 @@ void AtmospherePass::create_descriptors()
         {VK_NULL_HANDLE, sky_view_.view, read},
         {VK_NULL_HANDLE, irradiance_.view, read},
         {VK_NULL_HANDLE, multi_scatter_.view, read},
+        // The shader only samples this slot when the reference environment is enabled.
+        {VK_NULL_HANDLE, brdf_lut ? brdf_lut : transmittance_.view, read},
     }};
     std::array<VkWriteDescriptorSet, bindings.size()> writes{};
     for (std::size_t i = 0; i < bindings.size(); ++i)
@@ -181,17 +184,7 @@ void AtmospherePass::create_descriptors()
 
 void AtmospherePass::record_upload(VkCommandBuffer command) const
 {
-    transition(command, image_transition(transmittance_.image, VK_IMAGE_ASPECT_COLOR_BIT,
-        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
-        VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT));
-    VkBufferImageCopy copy{};
-    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageExtent = {transmittance_size.width, transmittance_size.height, 1};
-    vkCmdCopyBufferToImage(command, staging_.handle, transmittance_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-    transition(command, image_transition(transmittance_.image, VK_IMAGE_ASPECT_COLOR_BIT,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT));
+    record_sampled_color_upload(command, staging_, transmittance_, transmittance_size);
     record_lookup(command, multi_scatter_, multi_scatter_size, multi_scatter_pipeline_, FrameConstants{});
 }
 

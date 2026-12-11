@@ -82,10 +82,11 @@ struct alignas(16) FrameConstants
     std::array<float, 4> forward;
     std::array<float, 4> sun_direction_and_intensity; // xyz direction, w pre-exposed illuminance before the atmosphere
     std::array<float, 4> sun_transmission;
+    float reference_ibl_radiance = 0; // Pre-exposed radiance of the uniform calibration environment.
 };
 
 static_assert(sizeof(Vertex) == 56);
-static_assert(sizeof(FrameConstants) == 96);
+static_assert(sizeof(FrameConstants) == 112);
 
 struct alignas(16) SunShadowProjection
 {

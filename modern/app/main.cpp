@@ -32,6 +32,8 @@ struct Options
     unsigned fps = 60;
     std::filesystem::path scene_pack;
     std::filesystem::path output;
+    std::filesystem::path brdf_lut;
+    float ibl_luminance_cd_m2 = 0;
     std::optional<game_sa::PointLight> point_light;
     std::optional<unsigned> point_light_kelvin;
     std::optional<game_sa::SpotCone> spot_cone;
@@ -154,6 +156,18 @@ Options parse_options(int count, char** args)
             i += 5;
             continue;
         }
+        if (flag == "--ibl-reference")
+        {
+            if (count - i <= 2 || args[i + 1][0] == '\0')
+                throw std::invalid_argument("--ibl-reference requires a GGX BRDF table path and luminance in cd/m²");
+            result.brdf_lut = args[i + 1];
+            const auto [luminance] = finite_arguments<1>(args + i + 2, "--ibl-reference needs finite luminance");
+            if (luminance < 0)
+                throw std::invalid_argument("--ibl-reference needs non-negative luminance");
+            result.ibl_luminance_cd_m2 = luminance;
+            i += 2;
+            continue;
+        }
 
         if (flag != "--width" && flag != "--height" && flag != "--hour" && flag != "--time-scale" && flag != "--fps" &&
             flag != "--scene-pack" && flag != "--output" && flag != "--point-light-kelvin")
@@ -214,6 +228,7 @@ int main(int argc, char** argv)
                 "       [--window [--auto-exposure] | --output path.ppm] [--sun-shadows] [--measure-exposure]\n"
                 "       [--point-light X Y Z CANDELA [--point-light-kelvin K]]\n"
                 "       [--spot-cone DX DY DZ INNER_DEG OUTER_DEG [--spot-shadows]]\n"
+                "       [--ibl-reference path.rg16f LUMINANCE_CD_M2]\n"
                 "       [--width 64..3840 --height 64..2160]\n"
                 "H is a decimal solar hour from 0 up to 24. Time scale 0 freezes the sun.\n"
                 "Without --window or --output, run a one-second headless scene smoke check.\n";
@@ -237,6 +252,8 @@ int main(int argc, char** argv)
             throw std::invalid_argument("--spot-shadows requires an outer half-angle below 90 degrees");
         if (options.point_light && !options.window && options.output.empty())
             throw std::invalid_argument("--point-light requires --window or --output");
+        if (!options.brdf_lut.empty() && options.output.empty())
+            throw std::invalid_argument("--ibl-reference requires offscreen --output");
 
 #if !defined(GAME_SA_WITH_VULKAN)
         if (!options.output.empty())
@@ -282,7 +299,7 @@ int main(int argc, char** argv)
         {
             const auto preview = game_sa::render_vulkan_preview(scene, frame, options.size,
                 GAME_SA_SHADER_DIRECTORY, options.output, options.measure_exposure, options.sun_shadows,
-                options.spot_shadows);
+                options.spot_shadows, {options.brdf_lut, options.ibl_luminance_cd_m2});
             std::cout << "Vulkan " << preview.device << ": wrote " << options.output.string() << '\n';
             if (const auto& exposure = preview.exposure)
                 std::cout << *exposure;

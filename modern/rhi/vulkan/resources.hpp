@@ -26,6 +26,7 @@ void destroy_buffer(VkDevice device, Buffer& buffer);
 void create_image(VkPhysicalDevice physical, VkDevice device, Image& image, VkExtent2D extent,
     VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect);
 void destroy_image(VkDevice device, Image& image);
+void record_sampled_color_upload(VkCommandBuffer command, const Buffer& staging, const Image& image, VkExtent2D extent);
 
 inline constexpr auto shadow_read_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 void begin_shadow_depth(VkCommandBuffer command, const Image& depth, VkExtent2D extent, bool previously_sampled);

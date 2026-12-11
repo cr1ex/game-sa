@@ -153,6 +153,10 @@ if(BUILD_TESTING)
             add_test(NAME modern_vulkan_spot_shadows COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan_spot_shadows.py" --pilot $<TARGET_FILE:world_pilot>)
             set_tests_properties(modern_vulkan_spot_shadows PROPERTIES TIMEOUT 45)
+            add_test(NAME modern_vulkan_reference_ibl COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan_reference_ibl.py" --pilot $<TARGET_FILE:world_pilot>
+                --baker $<TARGET_FILE:bake_ggx_brdf>)
+            set_tests_properties(modern_vulkan_reference_ibl PROPERTIES TIMEOUT 45)
         endif()
     endif()
     if(GAME_SA_TEST_VULKAN_X11)

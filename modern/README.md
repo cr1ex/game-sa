@@ -71,6 +71,21 @@ same GGX roughness floor as the direct shader. The baker samples 2048 GGX visibl
 CTest checks byte reproducibility, energy bounds, the mirror limit and eight texels against direct
 hemisphere quadrature. [Sampling the GGX Distribution of Visible Normals](https://jcgt.org/published/0007/04/01/)
 
+### Capture uniform HDR reflections
+
+```sh
+build/modern-vulkan/bake_ggx_brdf build/ggx-brdf.rg16f
+build/modern-vulkan/world_pilot --hour 0 --time-scale 0 --ibl-reference build/ggx-brdf.rg16f 24000 \
+  --output reference-ibl.ppm
+ctest --test-dir build/modern-vulkan -R modern_vulkan_reference_ibl -V
+```
+
+`--ibl-reference PATH LUMINANCE_CD_M2` adds an isotropic specular environment to an offscreen capture.
+Vulkan uploads the validated 64 KiB table to `VK_FORMAT_R16G16_SFLOAT` and samples it linearly at
+`(N·V, roughness)`. The material adds `L × (F0 × R + G)` in pre-exposed HDR before applying view
+transmittance. Zero luminance contributes zero reflected radiance. The test checks four combinations
+of metal roughness and view angle at EV100 15 against CPU interpolation of the same table.
+
 ### Calibrate a point light
 
 ```sh
