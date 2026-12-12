@@ -32,6 +32,7 @@ struct Options
     unsigned fps = 60;
     std::filesystem::path scene_pack;
     std::filesystem::path output;
+    std::filesystem::path sky_cubemap;
     std::filesystem::path brdf_lut;
     float ibl_luminance_cd_m2 = 0;
     std::optional<game_sa::PointLight> point_light;
@@ -170,7 +171,7 @@ Options parse_options(int count, char** args)
         }
 
         if (flag != "--width" && flag != "--height" && flag != "--hour" && flag != "--time-scale" && flag != "--fps" &&
-            flag != "--scene-pack" && flag != "--output" && flag != "--point-light-kelvin")
+            flag != "--scene-pack" && flag != "--output" && flag != "--sky-cubemap" && flag != "--point-light-kelvin")
             throw std::invalid_argument("Unknown option: " + std::string(flag));
         if (++i == count)
             throw std::invalid_argument("Missing value for " + std::string(flag));
@@ -195,6 +196,8 @@ Options parse_options(int count, char** args)
                 throw std::invalid_argument(std::string(flag) + " needs a file path");
             if (flag == "--scene-pack")
                 result.scene_pack = args[i];
+            else if (flag == "--sky-cubemap")
+                result.sky_cubemap = args[i];
             else
                 result.output = args[i];
         }
@@ -225,17 +228,20 @@ int main(int argc, char** argv)
         if (options.help)
         {
             std::cout << "Usage: world_pilot [--scene-pack path.gsa] [--fps 15..240] [--hour H] [--time-scale 0..3600]\n"
-                "       [--window [--auto-exposure] | --output path.ppm] [--sun-shadows] [--measure-exposure]\n"
+                "       [--window [--auto-exposure] | --output path.ppm | --sky-cubemap path.rgba16f]\n"
+                "       [--sun-shadows] [--measure-exposure]\n"
                 "       [--point-light X Y Z CANDELA [--point-light-kelvin K]]\n"
                 "       [--spot-cone DX DY DZ INNER_DEG OUTER_DEG [--spot-shadows]]\n"
                 "       [--ibl-reference path.rg16f LUMINANCE_CD_M2]\n"
                 "       [--width 64..3840 --height 64..2160]\n"
                 "H is a decimal solar hour from 0 up to 24. Time scale 0 freezes the sun.\n"
-                "Without --window or --output, run a one-second headless scene smoke check.\n";
+                "Without a render mode, run a one-second headless scene smoke check.\n";
             return 0;
         }
         if (options.window && !options.output.empty())
             throw std::invalid_argument("Choose either --window or --output");
+        if (!options.sky_cubemap.empty() && (options.window || !options.output.empty()))
+            throw std::invalid_argument("Choose --sky-cubemap as the render mode");
         if (options.measure_exposure && !options.window && options.output.empty())
             throw std::invalid_argument("--measure-exposure requires --window or --output");
         if (options.auto_exposure && !options.window)
@@ -258,6 +264,8 @@ int main(int argc, char** argv)
 #if !defined(GAME_SA_WITH_VULKAN)
         if (!options.output.empty())
             throw std::invalid_argument("--output requires a build with GAME_SA_WITH_VULKAN=ON");
+        if (!options.sky_cubemap.empty())
+            throw std::invalid_argument("--sky-cubemap requires a build with GAME_SA_WITH_VULKAN=ON");
 #endif
 #if !defined(GAME_SA_WITH_VULKAN_WINDOW)
         if (options.window)
@@ -295,6 +303,11 @@ int main(int argc, char** argv)
             std::cout << "Scene pack: " << options.scene_pack.string() << '\n';
 
 #if defined(GAME_SA_WITH_VULKAN)
+        if (!options.sky_cubemap.empty())
+        {
+            const auto device = game_sa::bake_vulkan_sky_cube(frame, GAME_SA_SHADER_DIRECTORY, options.sky_cubemap);
+            std::cout << "Vulkan " << device << ": wrote " << options.sky_cubemap.string() << '\n';
+        }
         if (!options.output.empty())
         {
             const auto preview = game_sa::render_vulkan_preview(scene, frame, options.size,

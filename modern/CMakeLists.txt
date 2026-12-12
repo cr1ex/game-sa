@@ -61,6 +61,7 @@ if(GAME_SA_WITH_VULKAN)
     compile_pilot_shader(sky.hlsl sky-view.frag.spv ps_6_0 PSSkyView ${atmosphere_includes})
     compile_pilot_shader(sky.hlsl sky-irradiance.frag.spv ps_6_0 PSIrradiance ${atmosphere_includes})
     compile_pilot_shader(sky.hlsl sky-background.frag.spv ps_6_0 PSBackground ${atmosphere_includes})
+    compile_pilot_shader(sky.hlsl sky-cube.frag.spv ps_6_0 PSCube ${atmosphere_includes})
     compile_pilot_shader(sky.hlsl sky-multiple.frag.spv ps_6_0 PSMultipleScatter ${atmosphere_includes})
     set(pilot_shaders "${shader_directory}/pilot.vert.spv" "${shader_directory}/pilot.frag.spv"
         "${shader_directory}/pilot-shadowed.frag.spv" "${shader_directory}/sun-shadow.vert.spv"
@@ -68,7 +69,7 @@ if(GAME_SA_WITH_VULKAN)
         "${shader_directory}/spot-shadow.vert.spv"
         "${shader_directory}/sky.vert.spv" "${shader_directory}/sky-view.frag.spv"
         "${shader_directory}/sky-irradiance.frag.spv" "${shader_directory}/sky-background.frag.spv"
-        "${shader_directory}/sky-multiple.frag.spv")
+        "${shader_directory}/sky-multiple.frag.spv" "${shader_directory}/sky-cube.frag.spv")
     if(GAME_SA_WITH_VULKAN_WINDOW)
         find_package(SDL3 3.2 CONFIG REQUIRED)
         set(exposure_includes "${CMAKE_CURRENT_SOURCE_DIR}/render/exposure_constants.h"
@@ -157,6 +158,9 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan_reference_ibl.py" --pilot $<TARGET_FILE:world_pilot>
                 --baker $<TARGET_FILE:bake_ggx_brdf>)
             set_tests_properties(modern_vulkan_reference_ibl PROPERTIES TIMEOUT 45)
+            add_test(NAME modern_vulkan_sky_cube COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan_sky_cube.py" --pilot $<TARGET_FILE:world_pilot>)
+            set_tests_properties(modern_vulkan_sky_cube PROPERTIES TIMEOUT 45)
         endif()
     endif()
     if(GAME_SA_TEST_VULKAN_X11)

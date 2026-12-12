@@ -117,11 +117,23 @@ float4 PSIrradiance(ScreenVertex pixel) : SV_Target0
     return float4(projected * cosineConvolution, 1);
 }
 
+float3 skyRay(float2 ndc)
+{
+    float2 slope = ndc / frame.upAndProjectionScale.w;
+    return normalize(frame.forward.xyz + frame.rightAndInverseAspect.xyz *
+        (slope.x / frame.rightAndInverseAspect.w) - frame.upAndProjectionScale.xyz * slope.y);
+}
+
+float4 PSCube(ScreenVertex pixel) : SV_Target0
+{
+    float3 ray = sunLocalDirection(skyRay(pixel.ndc));
+    float3 radiance = sampleSkyView(ray, asin(horizonCosine(observerHeight())));
+    return float4(radiance * frame.sunDirectionAndIntensity.w, 1);
+}
+
 float4 PSBackground(ScreenVertex pixel) : SV_Target0
 {
-    float2 slope = pixel.ndc / frame.upAndProjectionScale.w;
-    float3 worldRay = normalize(frame.forward.xyz + frame.rightAndInverseAspect.xyz *
-        (slope.x / frame.rightAndInverseAspect.w) - frame.upAndProjectionScale.xyz * slope.y);
+    float3 worldRay = skyRay(pixel.ndc);
     float height = observerHeight();
     float horizon = horizonCosine(height);
     float3 radiance = sampleSkyView(sunLocalDirection(worldRay), asin(horizon));

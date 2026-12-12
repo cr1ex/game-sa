@@ -25,7 +25,7 @@ static_assert(GAME_SA_SKY_VIEW_HEIGHT % 2 == 0);
 struct ShaderModules
 {
     VkDevice device;
-    std::array<VkShaderModule, 5> handles{};
+    std::array<VkShaderModule, 6> handles{};
 
     ~ShaderModules()
     {
@@ -33,6 +33,22 @@ struct ShaderModules
             vkDestroyShaderModule(device, handle, nullptr);
     }
 };
+
+struct CubeFace
+{
+    Vec3 forward;
+    Vec3 right;
+    Vec3 up;
+};
+
+constexpr std::array<CubeFace, sky_cube_layers> cube_faces{{
+    {{1, 0, 0}, {0, 0, -1}, {0, 1, 0}},
+    {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},
+    {{0, 1, 0}, {1, 0, 0}, {0, 0, -1}},
+    {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
+    {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},
+    {{0, 0, -1}, {-1, 0, 0}, {0, 1, 0}},
+}};
 
 // Transmittance channels are finite and in [0, 1]. Keep binary16 subnormals at the horizon.
 std::uint16_t pack_transmission(float value)
@@ -56,6 +72,7 @@ void transition(VkCommandBuffer command, const VkImageMemoryBarrier2& barrier)
 
 AtmospherePass::~AtmospherePass()
 {
+    vkDestroyPipeline(device_, cube_pipeline_, nullptr);
     vkDestroyPipeline(device_, background_pipeline_, nullptr);
     vkDestroyPipeline(device_, irradiance_pipeline_, nullptr);
     vkDestroyPipeline(device_, sky_view_pipeline_, nullptr);
@@ -64,6 +81,9 @@ AtmospherePass::~AtmospherePass()
     vkDestroyDescriptorPool(device_, pool_, nullptr);
     vkDestroyDescriptorSetLayout(device_, descriptor_layout_, nullptr);
     vkDestroySampler(device_, sampler_, nullptr);
+    for (const auto face : cube_faces_)
+        vkDestroyImageView(device_, face, nullptr);
+    destroy_image(device_, sky_cube_);
     destroy_image(device_, irradiance_);
     destroy_image(device_, sky_view_);
     destroy_image(device_, multi_scatter_);
@@ -72,7 +92,7 @@ AtmospherePass::~AtmospherePass()
 }
 
 void AtmospherePass::create(VkPhysicalDevice physical, const std::filesystem::path& shader_directory,
-    VkFormat scene_color, VkFormat scene_depth, VkImageView brdf_lut)
+    VkFormat scene_color, VkFormat scene_depth, VkImageView brdf_lut, bool bake_cube)
 {
     constexpr auto raster_lookup_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     create_image(physical, device_, transmittance_, transmittance_size, lookup_format,
@@ -118,6 +138,17 @@ void AtmospherePass::create(VkPhysicalDevice physical, const std::filesystem::pa
         "PSIrradiance", layout_, lookup_format);
     background_pipeline_ = create_fullscreen_pipeline(device_, shaders.handles[0], shaders.handles[3],
         "PSBackground", layout_, scene_color, scene_depth);
+    if (bake_cube)
+    {
+        create_image(physical, device_, sky_cube_, sky_cube_extent, lookup_format,
+            raster_lookup_usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, true);
+        for (std::uint32_t index = 0; index < sky_cube_layers; ++index)
+            cube_faces_[index] = create_image_view(device_, sky_cube_.image, lookup_format, VK_IMAGE_VIEW_TYPE_2D,
+                VK_IMAGE_ASPECT_COLOR_BIT, index, 1);
+        shaders.handles[5] = load_shader(device_, shader_directory / "sky-cube.frag.spv");
+        cube_pipeline_ = create_fullscreen_pipeline(device_, shaders.handles[0], shaders.handles[5],
+            "PSCube", layout_, lookup_format);
+    }
 }
 
 void AtmospherePass::create_descriptors(VkImageView brdf_lut)
@@ -241,5 +272,43 @@ void AtmospherePass::record_lookup_updates(VkCommandBuffer command, const FrameC
 void AtmospherePass::record_background(VkCommandBuffer command, const FrameConstants& frame) const
 {
     draw(command, background_pipeline_, frame);
+}
+
+void AtmospherePass::record_cube(VkCommandBuffer command, const FrameConstants& frame, const Buffer& readback) const
+{
+    auto to_attachment = image_transition(sky_cube_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    to_attachment.subresourceRange.layerCount = sky_cube_layers;
+    transition(command, to_attachment);
+
+    auto color = structure<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
+    color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    auto scope = structure<VkRenderingInfo>(VK_STRUCTURE_TYPE_RENDERING_INFO);
+    scope.renderArea = {{0, 0}, sky_cube_extent};
+    scope.layerCount = 1;
+    scope.colorAttachmentCount = 1;
+    scope.pColorAttachments = &color;
+    for (std::uint32_t index = 0; index < sky_cube_layers; ++index)
+    {
+        const auto& basis = cube_faces[index];
+        auto face_frame = frame;
+        face_frame.forward = {basis.forward.x, basis.forward.y, basis.forward.z, 0};
+        face_frame.right_and_inverse_aspect = {basis.right.x, basis.right.y, basis.right.z, 1};
+        face_frame.up_and_projection_scale = {basis.up.x, basis.up.y, basis.up.z, 1};
+        color.imageView = cube_faces_[index];
+        vkCmdBeginRendering(command, &scope);
+        set_render_area(command, scope.renderArea);
+        draw(command, cube_pipeline_, face_frame);
+        vkCmdEndRendering(command);
+    }
+    record_color_readback(command, sky_cube_, readback, sky_cube_extent, sky_cube_layers);
+    auto to_shader = image_transition(sky_cube_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    to_shader.subresourceRange.layerCount = sky_cube_layers;
+    transition(command, to_shader);
 }
 }

@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/ggx_constants.h"
+#include "core/write_binary_atomic.hpp"
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <numbers>
-#include <string>
-#include <system_error>
 
 namespace
 {
@@ -125,28 +121,6 @@ LutBytes bake_lut()
     return bytes;
 }
 
-bool write_table(const std::filesystem::path& path, const LutBytes& bytes)
-{
-    // Stage in the same directory so a failed write leaves the previous table intact.
-    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto staging = path.parent_path() / (".ggx-brdf-" + std::to_string(nonce));
-    std::error_code error;
-    if (!std::filesystem::create_directory(staging, error))
-        return false;
-
-    const auto temporary = staging / "table.rg16f";
-    std::ofstream output(temporary, std::ios::binary);
-    output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    output.close();
-    if (output)
-        std::filesystem::rename(temporary, path, error);
-    const bool written = output && !error;
-
-    std::error_code cleanup_error;
-    std::filesystem::remove(temporary, cleanup_error);
-    std::filesystem::remove(staging, cleanup_error);
-    return written;
-}
 }
 
 int main(int argc, char** argv)
@@ -158,7 +132,7 @@ int main(int argc, char** argv)
     }
 
     const auto bytes = bake_lut();
-    if (!write_table(argv[1], bytes))
+    if (!game_sa::write_binary_atomic(argv[1], std::as_bytes(std::span(bytes))))
     {
         std::cerr << "Could not write the GGX BRDF table to " << argv[1] << '\n';
         return 1;

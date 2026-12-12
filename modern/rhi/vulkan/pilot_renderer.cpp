@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "rhi/vulkan/pilot_renderer.hpp"
+#include "core/write_binary_atomic.hpp"
 #include "render/ggx_constants.h"
 #include "rhi/vulkan/atmosphere_pass.hpp"
 #include "rhi/vulkan/common.hpp"
@@ -64,6 +65,8 @@ public:
     VulkanPreview run(const Scene& scene, const FrameConstants& frame, const std::filesystem::path& shader_directory,
         const std::filesystem::path& output, bool measure_exposure, bool sun_shadows, bool spot_shadows,
         const ReferenceIbl& reference_ibl);
+    void bake_sky_cube(const FrameConstants& frame, const std::filesystem::path& shader_directory,
+        const std::filesystem::path& output);
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
     void start_window(const Scene& scene, const std::filesystem::path& shader_directory,
         std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface,
@@ -89,6 +92,7 @@ private:
     void begin_frame_commands();
     void record_scene(const FrameConstants& frame);
     void capture(const FrameConstants& frame);
+    std::vector<std::uint16_t> read_hdr(std::size_t pixels) const;
     void submit(const VkSemaphoreSubmitInfo* wait = nullptr, const VkSemaphoreSubmitInfo* signal = nullptr);
     std::optional<ExposureMeasurement> write_output(const std::filesystem::path& output, bool measure_exposure) const;
 
@@ -549,32 +553,7 @@ void PilotRenderer::capture(const FrameConstants& frame)
 {
     begin_frame_commands();
     record_scene(frame);
-    const auto to_copy = image_transition(color_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-    auto dependency = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
-    dependency.imageMemoryBarrierCount = 1;
-    dependency.pImageMemoryBarriers = &to_copy;
-    vkCmdPipelineBarrier2(command_, &dependency);
-
-    VkBufferImageCopy copy{};
-    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageExtent = {size_.width, size_.height, 1};
-    vkCmdCopyImageToBuffer(command_, color_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_.handle, 1, &copy);
-
-    auto to_host = structure<VkBufferMemoryBarrier2>(VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2);
-    to_host.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-    to_host.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    to_host.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
-    to_host.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
-    to_host.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    to_host.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    to_host.buffer = readback_.handle;
-    to_host.size = VK_WHOLE_SIZE;
-    auto host = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
-    host.bufferMemoryBarrierCount = 1;
-    host.pBufferMemoryBarriers = &to_host;
-    vkCmdPipelineBarrier2(command_, &host);
+    vulkan::record_color_readback(command_, color_, readback_, {size_.width, size_.height});
     submit();
     check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, 30'000'000'000), "vkWaitForFences");
     submitted_ = false;
@@ -661,17 +640,22 @@ ExposureMeasurement meter_hdr(std::span<const std::uint16_t> hdr, RenderSize siz
     return result;
 }
 
-std::optional<ExposureMeasurement> PilotRenderer::write_output(const std::filesystem::path& output,
-    bool measure_exposure) const
+std::vector<std::uint16_t> PilotRenderer::read_hdr(std::size_t pixels) const
 {
-    const std::size_t pixels = static_cast<std::size_t>(size_.width) * size_.height;
     std::vector<std::uint16_t> hdr(pixels * 4);
     const VkDeviceSize bytes = hdr.size() * sizeof(hdr.front());
     void* mapped = nullptr;
     check(vkMapMemory(device_, readback_.memory, 0, bytes, 0, &mapped), "vkMapMemory (readback)");
     std::memcpy(hdr.data(), mapped, static_cast<std::size_t>(bytes));
     vkUnmapMemory(device_, readback_.memory);
+    return hdr;
+}
 
+std::optional<ExposureMeasurement> PilotRenderer::write_output(const std::filesystem::path& output,
+    bool measure_exposure) const
+{
+    const std::size_t pixels = static_cast<std::size_t>(size_.width) * size_.height;
+    const auto hdr = read_hdr(pixels);
     std::optional<ExposureMeasurement> exposure;
     if (measure_exposure)
         exposure = meter_hdr(hdr, size_);
@@ -744,6 +728,39 @@ VulkanPreview PilotRenderer::run(const Scene& scene, const FrameConstants& frame
     capture_frame.reference_ibl_radiance = static_cast<float>(reference_ibl.luminance_cd_m2 * pilot_pre_exposure);
     capture(capture_frame);
     return {device_name(), write_output(output, measure_exposure)};
+}
+
+void PilotRenderer::bake_sky_cube(const FrameConstants& frame, const std::filesystem::path& shader_directory,
+    const std::filesystem::path& output)
+{
+    constexpr std::size_t pixels = vulkan::sky_cube_extent.width * vulkan::sky_cube_extent.height * vulkan::sky_cube_layers;
+    create_instance({});
+    create_device();
+    create_frame_commands();
+    vulkan::create_host_buffer(physical_, device_, readback_, pixels * 4 * sizeof(std::uint16_t),
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    atmosphere_ = std::make_unique<vulkan::AtmospherePass>(device_);
+    atmosphere_->create(physical_, shader_directory, color_format, depth_format, VK_NULL_HANDLE, true);
+
+    begin_frame_commands();
+    atmosphere_->record_upload(command_);
+    atmosphere_->record_lookup_updates(command_, frame);
+    atmosphere_->record_cube(command_, frame, readback_);
+    submit();
+    check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, 30'000'000'000), "vkWaitForFences (sky cube)");
+    submitted_ = false;
+    atmosphere_->release_upload();
+
+    auto hdr = read_hdr(pixels);
+    auto* encoded = reinterpret_cast<unsigned char*>(hdr.data());
+    for (std::size_t index = 0; index < hdr.size(); ++index)
+    {
+        const auto value = hdr[index];
+        encoded[2 * index] = static_cast<unsigned char>(value & 255);
+        encoded[2 * index + 1] = static_cast<unsigned char>(value >> 8);
+    }
+    if (!write_binary_atomic(output, std::as_bytes(std::span(hdr))))
+        throw std::runtime_error("Could not write the HDR sky cube " + output.string());
 }
 
 void PilotRenderer::upload_scene(const Scene& scene)
@@ -933,6 +950,14 @@ VulkanPreview render_vulkan_preview(const Scene& scene, const FrameConstants& fr
 {
     return PilotRenderer(size).run(scene, frame, shader_directory, output, measure_exposure, sun_shadows, spot_shadows,
         reference_ibl);
+}
+
+std::string bake_vulkan_sky_cube(const FrameConstants& frame, const std::filesystem::path& shader_directory,
+    const std::filesystem::path& output)
+{
+    PilotRenderer renderer({vulkan::sky_cube_extent.width, vulkan::sky_cube_extent.height});
+    renderer.bake_sky_cube(frame, shader_directory, output);
+    return renderer.device_name();
 }
 
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)

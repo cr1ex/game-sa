@@ -3,6 +3,8 @@
 
 #include <vulkan/vulkan.h>
 
+#include <cstdint>
+
 namespace game_sa::vulkan
 {
 struct Buffer
@@ -24,9 +26,13 @@ void upload_bytes(VkDevice device, const Buffer& buffer, const void* data, VkDev
 void destroy_buffer(VkDevice device, Buffer& buffer);
 
 void create_image(VkPhysicalDevice physical, VkDevice device, Image& image, VkExtent2D extent,
-    VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect);
+    VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, bool cube_compatible = false);
+VkImageView create_image_view(VkDevice device, VkImage image, VkFormat format, VkImageViewType type,
+    VkImageAspectFlags aspect, std::uint32_t first_layer, std::uint32_t layers);
 void destroy_image(VkDevice device, Image& image);
 void record_sampled_color_upload(VkCommandBuffer command, const Buffer& staging, const Image& image, VkExtent2D extent);
+void record_color_readback(VkCommandBuffer command, const Image& image, const Buffer& destination, VkExtent2D extent,
+    std::uint32_t layers = 1);
 
 inline constexpr auto shadow_read_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 void begin_shadow_depth(VkCommandBuffer command, const Image& depth, VkExtent2D extent, bool previously_sampled);

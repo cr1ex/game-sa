@@ -63,14 +63,15 @@ void destroy_buffer(VkDevice device, Buffer& buffer)
 }
 
 void create_image(VkPhysicalDevice physical, VkDevice device, Image& image, VkExtent2D extent,
-    VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect)
+    VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, bool cube_compatible)
 {
     auto info = structure<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
+    info.flags = cube_compatible ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
     info.imageType = VK_IMAGE_TYPE_2D;
     info.format = format;
     info.extent = {extent.width, extent.height, 1};
     info.mipLevels = 1;
-    info.arrayLayers = 1;
+    info.arrayLayers = cube_compatible ? 6 : 1;
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
     info.usage = usage;
@@ -86,12 +87,21 @@ void create_image(VkPhysicalDevice physical, VkDevice device, Image& image, VkEx
     check(vkAllocateMemory(device, &allocation, nullptr, &image.memory), "vkAllocateMemory (image)");
     check(vkBindImageMemory(device, image.image, image.memory, 0), "vkBindImageMemory");
 
-    auto view = structure<VkImageViewCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
-    view.image = image.image;
-    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    view.format = format;
-    view.subresourceRange = {aspect, 0, 1, 0, 1};
-    check(vkCreateImageView(device, &view, nullptr, &image.view), "vkCreateImageView");
+    image.view = create_image_view(device, image.image, format,
+        cube_compatible ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D, aspect, 0, info.arrayLayers);
+}
+
+VkImageView create_image_view(VkDevice device, VkImage image, VkFormat format, VkImageViewType type,
+    VkImageAspectFlags aspect, std::uint32_t first_layer, std::uint32_t layers)
+{
+    auto info = structure<VkImageViewCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
+    info.image = image;
+    info.viewType = type;
+    info.format = format;
+    info.subresourceRange = {aspect, 0, 1, first_layer, layers};
+    VkImageView view = VK_NULL_HANDLE;
+    check(vkCreateImageView(device, &info, nullptr, &view), "vkCreateImageView");
+    return view;
 }
 
 void destroy_image(VkDevice device, Image& image)
@@ -123,6 +133,38 @@ void record_sampled_color_upload(VkCommandBuffer command, const Buffer& staging,
         VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     dependency.pImageMemoryBarriers = &to_shader;
     vkCmdPipelineBarrier2(command, &dependency);
+}
+
+void record_color_readback(VkCommandBuffer command, const Image& image, const Buffer& destination, VkExtent2D extent,
+    std::uint32_t layers)
+{
+    auto to_copy = image_transition(image.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    to_copy.subresourceRange.layerCount = layers;
+    auto dependency = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &to_copy;
+    vkCmdPipelineBarrier2(command, &dependency);
+
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, layers};
+    copy.imageExtent = {extent.width, extent.height, 1};
+    vkCmdCopyImageToBuffer(command, image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.handle, 1, &copy);
+
+    auto to_host = structure<VkBufferMemoryBarrier2>(VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2);
+    to_host.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    to_host.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    to_host.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    to_host.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    to_host.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    to_host.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    to_host.buffer = destination.handle;
+    to_host.size = VK_WHOLE_SIZE;
+    auto host = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
+    host.bufferMemoryBarrierCount = 1;
+    host.pBufferMemoryBarriers = &to_host;
+    vkCmdPipelineBarrier2(command, &host);
 }
 
 void begin_shadow_depth(VkCommandBuffer command, const Image& depth, VkExtent2D extent, bool previously_sampled)

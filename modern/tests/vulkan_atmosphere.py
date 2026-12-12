@@ -17,10 +17,10 @@ GRAY_CARD_POSITIONS = [(-3, 0, -2), (3, 0, -2), (3, 0, 4), (-3, 0, 4)]
 POINT_LIGHT_CD = 120_000
 
 
-def write_fixture(path, height, vertices, indices, target_height=None):
-    if target_height is None:
-        target_height = height
-    camera = struct.pack("<7f", 0, height, 0, 0, target_height, 1, FOV)
+def write_fixture(path, height, vertices, indices, target_height=None, camera_target=None):
+    if camera_target is None:
+        camera_target = (0, height if target_height is None else target_height, 1)
+    camera = struct.pack("<7f", 0, height, 0, *camera_target, FOV)
     geometry = b"".join(struct.pack("<14f", *vertex) for vertex in vertices)
     payload = camera + geometry + struct.pack(f"<{len(indices)}I", *indices)
     header = struct.pack("<8sIIIIQII", b"GSASCENE", 1, len(vertices), len(indices), 56, len(payload),

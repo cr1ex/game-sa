@@ -86,6 +86,24 @@ Vulkan uploads the validated 64 KiB table to `VK_FORMAT_R16G16_SFLOAT` and sampl
 transmittance. Zero luminance contributes zero reflected radiance. The test checks four combinations
 of metal roughness and view angle at EV100 15 against CPU interpolation of the same table.
 
+### Bake the HDR sky cubemap
+
+```sh
+build/modern-vulkan/world_pilot --hour 12 --time-scale 0 --sky-cubemap build/noon-sky.rgba16f
+ctest --test-dir build/modern-vulkan -R modern_vulkan_sky_cube -V
+```
+
+The offscreen bake reprojects the atmospheric Sky View LUT into six 90° faces of one cube-compatible
+`VK_FORMAT_R16G16B16A16_SFLOAT` image. The solar hour and camera altitude come from the same frame
+parameters as the background render. A scene pack can supply the observer altitude. The cube contains
+scattered sky radiance and the atmospheric model's ground contribution. The background pass draws
+the solar disc separately.
+
+The file is headerless and contains 202 800 bytes. Each face is 65 × 65 with its axis at the center
+texel. Faces follow Vulkan's `+X, -X, +Y, -Y, +Z, -Z` order in row-major order, with rows increasing
+downward and four little-endian binary16 channels per texel. RGB is linear HDR in the pilot's EV100 15
+pre-exposure scale and alpha is one. The six faces form the base level for GGX prefiltering.
+
 ### Calibrate a point light
 
 ```sh
