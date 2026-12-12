@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "render/scene.hpp"
 #include "rhi/vulkan/resources.hpp"
+#include "rhi/vulkan/sky_cube.hpp"
 
 #include <array>
 #include <filesystem>
 
 namespace game_sa::vulkan
 {
-// An odd extent puts each face's axis at the center of a texel.
-inline constexpr VkExtent2D sky_cube_extent{65, 65};
-inline constexpr std::uint32_t sky_cube_layers = 6;
-
 class AtmospherePass
 {
 public:

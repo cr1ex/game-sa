@@ -34,22 +34,6 @@ struct ShaderModules
     }
 };
 
-struct CubeFace
-{
-    Vec3 forward;
-    Vec3 right;
-    Vec3 up;
-};
-
-constexpr std::array<CubeFace, sky_cube_layers> cube_faces{{
-    {{1, 0, 0}, {0, 0, -1}, {0, 1, 0}},
-    {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},
-    {{0, 1, 0}, {1, 0, 0}, {0, 0, -1}},
-    {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
-    {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},
-    {{0, 0, -1}, {-1, 0, 0}, {0, 1, 0}},
-}};
-
 // Transmittance channels are finite and in [0, 1]. Keep binary16 subnormals at the horizon.
 std::uint16_t pack_transmission(float value)
 {
@@ -140,14 +124,14 @@ void AtmospherePass::create(VkPhysicalDevice physical, const std::filesystem::pa
         "PSBackground", layout_, scene_color, scene_depth);
     if (bake_cube)
     {
-        create_image(physical, device_, sky_cube_, sky_cube_extent, lookup_format,
+        create_image(physical, device_, sky_cube_, sky_cube_extent, sky_cube_format,
             raster_lookup_usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, true);
         for (std::uint32_t index = 0; index < sky_cube_layers; ++index)
-            cube_faces_[index] = create_image_view(device_, sky_cube_.image, lookup_format, VK_IMAGE_VIEW_TYPE_2D,
+            cube_faces_[index] = create_image_view(device_, sky_cube_.image, sky_cube_format, VK_IMAGE_VIEW_TYPE_2D,
                 VK_IMAGE_ASPECT_COLOR_BIT, index, 1);
         shaders.handles[5] = load_shader(device_, shader_directory / "sky-cube.frag.spv");
         cube_pipeline_ = create_fullscreen_pipeline(device_, shaders.handles[0], shaders.handles[5],
-            "PSCube", layout_, lookup_format);
+            "PSCube", layout_, sky_cube_format);
     }
 }
 
@@ -293,7 +277,7 @@ void AtmospherePass::record_cube(VkCommandBuffer command, const FrameConstants& 
     scope.pColorAttachments = &color;
     for (std::uint32_t index = 0; index < sky_cube_layers; ++index)
     {
-        const auto& basis = cube_faces[index];
+        const auto& basis = sky_cube_faces[index];
         auto face_frame = frame;
         face_frame.forward = {basis.forward.x, basis.forward.y, basis.forward.z, 0};
         face_frame.right_and_inverse_aspect = {basis.right.x, basis.right.y, basis.right.z, 1};

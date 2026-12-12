@@ -54,4 +54,6 @@ VulkanPreview render_vulkan_preview(const Scene& scene, const FrameConstants& fr
     bool sun_shadows = false, bool spot_shadows = false, const ReferenceIbl& reference_ibl = {});
 std::string bake_vulkan_sky_cube(const FrameConstants& frame, const std::filesystem::path& shader_directory,
     const std::filesystem::path& output);
+std::string prefilter_vulkan_sky_cube(const std::filesystem::path& input, const std::filesystem::path& shader_directory,
+    const std::filesystem::path& output);
 }

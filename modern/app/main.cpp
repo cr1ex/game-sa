@@ -33,6 +33,8 @@ struct Options
     std::filesystem::path scene_pack;
     std::filesystem::path output;
     std::filesystem::path sky_cubemap;
+    std::filesystem::path prefilter_input;
+    std::filesystem::path prefilter_output;
     std::filesystem::path brdf_lut;
     float ibl_luminance_cd_m2 = 0;
     std::optional<game_sa::PointLight> point_light;
@@ -169,6 +171,15 @@ Options parse_options(int count, char** args)
             i += 2;
             continue;
         }
+        if (flag == "--prefilter-sky")
+        {
+            if (count - i <= 2 || args[i + 1][0] == '\0' || args[i + 2][0] == '\0')
+                throw std::invalid_argument("--prefilter-sky requires input and output RGBA16F paths");
+            result.prefilter_input = args[i + 1];
+            result.prefilter_output = args[i + 2];
+            i += 2;
+            continue;
+        }
 
         if (flag != "--width" && flag != "--height" && flag != "--hour" && flag != "--time-scale" && flag != "--fps" &&
             flag != "--scene-pack" && flag != "--output" && flag != "--sky-cubemap" && flag != "--point-light-kelvin")
@@ -234,6 +245,7 @@ int main(int argc, char** argv)
                 "       [--spot-cone DX DY DZ INNER_DEG OUTER_DEG [--spot-shadows]]\n"
                 "       [--ibl-reference path.rg16f LUMINANCE_CD_M2]\n"
                 "       [--width 64..3840 --height 64..2160]\n"
+                "       world_pilot --prefilter-sky input.rgba16f output.rgba16f\n"
                 "H is a decimal solar hour from 0 up to 24. Time scale 0 freezes the sun.\n"
                 "Without a render mode, run a one-second headless scene smoke check.\n";
             return 0;
@@ -242,6 +254,8 @@ int main(int argc, char** argv)
             throw std::invalid_argument("Choose either --window or --output");
         if (!options.sky_cubemap.empty() && (options.window || !options.output.empty()))
             throw std::invalid_argument("Choose --sky-cubemap as the render mode");
+        if (!options.prefilter_input.empty() && (options.window || !options.output.empty() || !options.sky_cubemap.empty()))
+            throw std::invalid_argument("Choose --prefilter-sky as the render mode");
         if (options.measure_exposure && !options.window && options.output.empty())
             throw std::invalid_argument("--measure-exposure requires --window or --output");
         if (options.auto_exposure && !options.window)
@@ -266,6 +280,16 @@ int main(int argc, char** argv)
             throw std::invalid_argument("--output requires a build with GAME_SA_WITH_VULKAN=ON");
         if (!options.sky_cubemap.empty())
             throw std::invalid_argument("--sky-cubemap requires a build with GAME_SA_WITH_VULKAN=ON");
+        if (!options.prefilter_input.empty())
+            throw std::invalid_argument("--prefilter-sky requires a build with GAME_SA_WITH_VULKAN=ON");
+#else
+        if (!options.prefilter_input.empty())
+        {
+            const auto device = game_sa::prefilter_vulkan_sky_cube(options.prefilter_input, GAME_SA_SHADER_DIRECTORY,
+                options.prefilter_output);
+            std::cout << "Vulkan " << device << ": wrote " << options.prefilter_output.string() << '\n';
+            return 0;
+        }
 #endif
 #if !defined(GAME_SA_WITH_VULKAN_WINDOW)
         if (options.window)

@@ -62,6 +62,8 @@ if(GAME_SA_WITH_VULKAN)
     compile_pilot_shader(sky.hlsl sky-irradiance.frag.spv ps_6_0 PSIrradiance ${atmosphere_includes})
     compile_pilot_shader(sky.hlsl sky-background.frag.spv ps_6_0 PSBackground ${atmosphere_includes})
     compile_pilot_shader(sky.hlsl sky-cube.frag.spv ps_6_0 PSCube ${atmosphere_includes})
+    compile_pilot_shader(sky_prefilter.hlsl sky-prefilter.frag.spv ps_6_0 PSPrefilter
+        "${CMAKE_CURRENT_SOURCE_DIR}/render/ggx_constants.h")
     compile_pilot_shader(sky.hlsl sky-multiple.frag.spv ps_6_0 PSMultipleScatter ${atmosphere_includes})
     set(pilot_shaders "${shader_directory}/pilot.vert.spv" "${shader_directory}/pilot.frag.spv"
         "${shader_directory}/pilot-shadowed.frag.spv" "${shader_directory}/sun-shadow.vert.spv"
@@ -69,7 +71,8 @@ if(GAME_SA_WITH_VULKAN)
         "${shader_directory}/spot-shadow.vert.spv"
         "${shader_directory}/sky.vert.spv" "${shader_directory}/sky-view.frag.spv"
         "${shader_directory}/sky-irradiance.frag.spv" "${shader_directory}/sky-background.frag.spv"
-        "${shader_directory}/sky-multiple.frag.spv" "${shader_directory}/sky-cube.frag.spv")
+        "${shader_directory}/sky-multiple.frag.spv" "${shader_directory}/sky-cube.frag.spv"
+        "${shader_directory}/sky-prefilter.frag.spv")
     if(GAME_SA_WITH_VULKAN_WINDOW)
         find_package(SDL3 3.2 CONFIG REQUIRED)
         set(exposure_includes "${CMAKE_CURRENT_SOURCE_DIR}/render/exposure_constants.h"
@@ -93,7 +96,7 @@ if(GAME_SA_WITH_VULKAN)
 
     add_dependencies(world_pilot world_pilot_shaders)
     target_sources(world_pilot PRIVATE rhi/vulkan/atmosphere_pass.cpp
-        rhi/vulkan/pilot_renderer.cpp rhi/vulkan/resources.cpp rhi/vulkan/spot_shadow_pass.cpp
+        rhi/vulkan/pilot_renderer.cpp rhi/vulkan/resources.cpp rhi/vulkan/sky_prefilter.cpp rhi/vulkan/spot_shadow_pass.cpp
         rhi/vulkan/sun_shadow_pass.cpp)
     target_link_libraries(world_pilot PRIVATE Vulkan::Vulkan)
     target_compile_definitions(world_pilot PRIVATE
@@ -161,6 +164,9 @@ if(BUILD_TESTING)
             add_test(NAME modern_vulkan_sky_cube COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan_sky_cube.py" --pilot $<TARGET_FILE:world_pilot>)
             set_tests_properties(modern_vulkan_sky_cube PROPERTIES TIMEOUT 45)
+            add_test(NAME modern_vulkan_sky_prefilter COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan_sky_prefilter.py" --pilot $<TARGET_FILE:world_pilot>)
+            set_tests_properties(modern_vulkan_sky_prefilter PROPERTIES TIMEOUT 60)
         endif()
     endif()
     if(GAME_SA_TEST_VULKAN_X11)

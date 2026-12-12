@@ -104,6 +104,22 @@ texel. Faces follow Vulkan's `+X, -X, +Y, -Y, +Z, -Z` order in row-major order, 
 downward and four little-endian binary16 channels per texel. RGB is linear HDR in the pilot's EV100 15
 pre-exposure scale and alpha is one. The six faces form the base level for GGX prefiltering.
 
+### Prefilter the sky cubemap for GGX
+
+```sh
+build/modern-vulkan/world_pilot --prefilter-sky build/noon-sky.rgba16f build/noon-sky-ggx.rgba16f
+ctest --test-dir build/modern-vulkan -R modern_vulkan_sky_prefilter -V
+```
+
+The Vulkan bake takes a base cubemap in the format above. It writes a 268 320-byte file with seven
+levels in order of increasing perceptual roughness. The face dimensions are 65, 32, 16, 8, 4, 2 and
+1. Each level contains all six faces in the base order and encoding. Level zero copies the mirror
+radiance byte for byte. For the other levels, perceptual roughness equals the level index divided
+by six. Each texel integrates 1024 GGX importance samples from the original cube with the view and
+normal aligned to the reflection direction. Normalizing the cosine weights preserves uniform
+radiance. The test checks all seven levels in HDR, the spread of a directional highlight across a
+cube edge, and the reduction in peak radiance in the procedural noon sky.
+
 ### Calibrate a point light
 
 ```sh

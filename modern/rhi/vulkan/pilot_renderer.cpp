@@ -4,6 +4,7 @@
 #include "render/ggx_constants.h"
 #include "rhi/vulkan/atmosphere_pass.hpp"
 #include "rhi/vulkan/common.hpp"
+#include "rhi/vulkan/sky_prefilter.hpp"
 #include "rhi/vulkan/spot_shadow_pass.hpp"
 #include "rhi/vulkan/sun_shadow_pass.hpp"
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
@@ -67,6 +68,8 @@ public:
         const ReferenceIbl& reference_ibl);
     void bake_sky_cube(const FrameConstants& frame, const std::filesystem::path& shader_directory,
         const std::filesystem::path& output);
+    void prefilter_sky_cube(const std::filesystem::path& input, const std::filesystem::path& shader_directory,
+        const std::filesystem::path& output);
 #if defined(GAME_SA_WITH_VULKAN_WINDOW)
     void start_window(const Scene& scene, const std::filesystem::path& shader_directory,
         std::span<const char* const> extensions, const VulkanWindowRenderer::CreateSurface& create_surface,
@@ -112,6 +115,7 @@ private:
     Image brdf_lut_;
     Buffer brdf_staging_;
     std::unique_ptr<vulkan::AtmospherePass> atmosphere_;
+    std::unique_ptr<vulkan::SkyPrefilterPass> sky_prefilter_;
     std::unique_ptr<vulkan::SunShadowPass> sun_shadow_;
     std::unique_ptr<vulkan::SpotShadowPass> spot_shadow_;
     Buffer local_light_;
@@ -164,6 +168,7 @@ PilotRenderer::~PilotRenderer()
         vkDestroyShaderModule(device_, fragment_shader_, nullptr);
 
         atmosphere_.reset();
+        sky_prefilter_.reset();
         vulkan::destroy_image(device_, brdf_lut_);
         vulkan::destroy_buffer(device_, brdf_staging_);
         sun_shadow_.reset();
@@ -730,15 +735,28 @@ VulkanPreview PilotRenderer::run(const Scene& scene, const FrameConstants& frame
     return {device_name(), write_output(output, measure_exposure)};
 }
 
+void write_sky_cube(std::span<std::uint16_t> hdr, const std::filesystem::path& output)
+{
+    auto* encoded = reinterpret_cast<unsigned char*>(hdr.data());
+    for (std::size_t index = 0; index < hdr.size(); ++index)
+    {
+        const auto value = hdr[index];
+        encoded[2 * index] = static_cast<unsigned char>(value & 255);
+        encoded[2 * index + 1] = static_cast<unsigned char>(value >> 8);
+    }
+    if (!write_binary_atomic(output, std::as_bytes(hdr)))
+        throw std::runtime_error("Could not write the HDR sky cube " + output.string());
+}
+
 void PilotRenderer::bake_sky_cube(const FrameConstants& frame, const std::filesystem::path& shader_directory,
     const std::filesystem::path& output)
 {
-    constexpr std::size_t pixels = vulkan::sky_cube_extent.width * vulkan::sky_cube_extent.height * vulkan::sky_cube_layers;
+    constexpr auto bytes = vulkan::sky_mip_bytes(0);
+    constexpr auto pixels = bytes / (4 * sizeof(std::uint16_t));
     create_instance({});
     create_device();
     create_frame_commands();
-    vulkan::create_host_buffer(physical_, device_, readback_, pixels * 4 * sizeof(std::uint16_t),
-        VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    vulkan::create_host_buffer(physical_, device_, readback_, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     atmosphere_ = std::make_unique<vulkan::AtmospherePass>(device_);
     atmosphere_->create(physical_, shader_directory, color_format, depth_format, VK_NULL_HANDLE, true);
 
@@ -752,15 +770,60 @@ void PilotRenderer::bake_sky_cube(const FrameConstants& frame, const std::filesy
     atmosphere_->release_upload();
 
     auto hdr = read_hdr(pixels);
-    auto* encoded = reinterpret_cast<unsigned char*>(hdr.data());
+    write_sky_cube(hdr, output);
+}
+
+std::vector<std::uint16_t> read_sky_cube_base(const std::filesystem::path& path)
+{
+    constexpr auto bytes = vulkan::sky_mip_bytes(0);
+    std::vector<std::uint16_t> hdr(bytes / sizeof(std::uint16_t));
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+        throw std::runtime_error("Could not open the HDR sky cube " + path.string());
+    if (!input.read(reinterpret_cast<char*>(hdr.data()), bytes) ||
+        input.peek() != std::char_traits<char>::eof() || input.bad())
+        throw std::runtime_error("HDR sky cube base must contain exactly " + std::to_string(bytes) + " bytes");
+
+    const auto* encoded = reinterpret_cast<const unsigned char*>(hdr.data());
     for (std::size_t index = 0; index < hdr.size(); ++index)
+        hdr[index] = static_cast<std::uint16_t>(encoded[2 * index] | (encoded[2 * index + 1] << 8));
+    for (std::size_t index = 0; index < hdr.size(); index += 4)
     {
-        const auto value = hdr[index];
-        encoded[2 * index] = static_cast<unsigned char>(value & 255);
-        encoded[2 * index + 1] = static_cast<unsigned char>(value >> 8);
+        const auto valid_radiance = [](std::uint16_t half) { return half < 0x7c00 || half == 0x8000; };
+        if (!valid_radiance(hdr[index]) || !valid_radiance(hdr[index + 1]) || !valid_radiance(hdr[index + 2]) ||
+            hdr[index + 3] != 0x3c00)
+            throw std::runtime_error("Invalid linear HDR sky radiance or alpha at texel " + std::to_string(index / 4));
     }
-    if (!write_binary_atomic(output, std::as_bytes(std::span(hdr))))
-        throw std::runtime_error("Could not write the HDR sky cube " + output.string());
+    return hdr;
+}
+
+void PilotRenderer::prefilter_sky_cube(const std::filesystem::path& input, const std::filesystem::path& shader_directory,
+    const std::filesystem::path& output)
+{
+    std::error_code error;
+    if (std::filesystem::equivalent(input, output, error))
+        throw std::invalid_argument("The input and output HDR sky cubes must be different files");
+    auto hdr = read_sky_cube_base(input);
+    constexpr auto filtered_bytes = vulkan::sky_mip_offset(vulkan::sky_cube_levels) - vulkan::sky_mip_bytes(0);
+    constexpr auto filtered_pixels = filtered_bytes / (4 * sizeof(std::uint16_t));
+
+    create_instance({});
+    create_device();
+    create_frame_commands();
+    vulkan::create_host_buffer(physical_, device_, readback_, filtered_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    vertex_shader_ = vulkan::load_shader(device_, shader_directory / "sky.vert.spv");
+    fragment_shader_ = vulkan::load_shader(device_, shader_directory / "sky-prefilter.frag.spv");
+    sky_prefilter_ = std::make_unique<vulkan::SkyPrefilterPass>(device_);
+    sky_prefilter_->create(physical_, vertex_shader_, fragment_shader_, hdr);
+    begin_frame_commands();
+    sky_prefilter_->record(command_, readback_);
+    submit();
+    check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, 30'000'000'000), "vkWaitForFences (sky prefilter)");
+    submitted_ = false;
+
+    const auto mips = read_hdr(filtered_pixels);
+    hdr.insert(hdr.end(), mips.begin(), mips.end());
+    write_sky_cube(hdr, output);
 }
 
 void PilotRenderer::upload_scene(const Scene& scene)
@@ -957,6 +1020,14 @@ std::string bake_vulkan_sky_cube(const FrameConstants& frame, const std::filesys
 {
     PilotRenderer renderer({vulkan::sky_cube_extent.width, vulkan::sky_cube_extent.height});
     renderer.bake_sky_cube(frame, shader_directory, output);
+    return renderer.device_name();
+}
+
+std::string prefilter_vulkan_sky_cube(const std::filesystem::path& input, const std::filesystem::path& shader_directory,
+    const std::filesystem::path& output)
+{
+    PilotRenderer renderer({vulkan::sky_cube_extent.width, vulkan::sky_cube_extent.height});
+    renderer.prefilter_sky_cube(input, shader_directory, output);
     return renderer.device_name();
 }
 

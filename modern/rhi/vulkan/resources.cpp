@@ -63,14 +63,15 @@ void destroy_buffer(VkDevice device, Buffer& buffer)
 }
 
 void create_image(VkPhysicalDevice physical, VkDevice device, Image& image, VkExtent2D extent,
-    VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, bool cube_compatible)
+    VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, bool cube_compatible,
+    std::uint32_t mip_levels)
 {
     auto info = structure<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
     info.flags = cube_compatible ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
     info.imageType = VK_IMAGE_TYPE_2D;
     info.format = format;
     info.extent = {extent.width, extent.height, 1};
-    info.mipLevels = 1;
+    info.mipLevels = mip_levels;
     info.arrayLayers = cube_compatible ? 6 : 1;
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -92,13 +93,13 @@ void create_image(VkPhysicalDevice physical, VkDevice device, Image& image, VkEx
 }
 
 VkImageView create_image_view(VkDevice device, VkImage image, VkFormat format, VkImageViewType type,
-    VkImageAspectFlags aspect, std::uint32_t first_layer, std::uint32_t layers)
+    VkImageAspectFlags aspect, std::uint32_t first_layer, std::uint32_t layers, std::uint32_t mip_level)
 {
     auto info = structure<VkImageViewCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
     info.image = image;
     info.viewType = type;
     info.format = format;
-    info.subresourceRange = {aspect, 0, 1, first_layer, layers};
+    info.subresourceRange = {aspect, mip_level, 1, first_layer, layers};
     VkImageView view = VK_NULL_HANDLE;
     check(vkCreateImageView(device, &info, nullptr, &view), "vkCreateImageView");
     return view;
@@ -112,35 +113,12 @@ void destroy_image(VkDevice device, Image& image)
     image = {};
 }
 
-void record_sampled_color_upload(VkCommandBuffer command, const Buffer& staging, const Image& image, VkExtent2D extent)
-{
-    const auto to_copy = image_transition(image.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
-        VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    auto dependency = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
-    dependency.imageMemoryBarrierCount = 1;
-    dependency.pImageMemoryBarriers = &to_copy;
-    vkCmdPipelineBarrier2(command, &dependency);
-
-    VkBufferImageCopy copy{};
-    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageExtent = {extent.width, extent.height, 1};
-    vkCmdCopyBufferToImage(command, staging.handle, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-
-    const auto to_shader = image_transition(image.image, VK_IMAGE_ASPECT_COLOR_BIT,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    dependency.pImageMemoryBarriers = &to_shader;
-    vkCmdPipelineBarrier2(command, &dependency);
-}
-
-void record_color_readback(VkCommandBuffer command, const Image& image, const Buffer& destination, VkExtent2D extent,
+void record_sampled_color_upload(VkCommandBuffer command, const Buffer& staging, const Image& image, VkExtent2D extent,
     std::uint32_t layers)
 {
-    auto to_copy = image_transition(image.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    auto to_copy = image_transition(image.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+        VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     to_copy.subresourceRange.layerCount = layers;
     auto dependency = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
     dependency.imageMemoryBarrierCount = 1;
@@ -149,6 +127,34 @@ void record_color_readback(VkCommandBuffer command, const Image& image, const Bu
 
     VkBufferImageCopy copy{};
     copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, layers};
+    copy.imageExtent = {extent.width, extent.height, 1};
+    vkCmdCopyBufferToImage(command, staging.handle, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+
+    auto to_shader = image_transition(image.image, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    to_shader.subresourceRange.layerCount = layers;
+    dependency.pImageMemoryBarriers = &to_shader;
+    vkCmdPipelineBarrier2(command, &dependency);
+}
+
+void record_color_readback(VkCommandBuffer command, const Image& image, const Buffer& destination, VkExtent2D extent,
+    std::uint32_t layers, std::uint32_t mip_level, VkDeviceSize offset)
+{
+    auto to_copy = image_transition(image.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    to_copy.subresourceRange.layerCount = layers;
+    to_copy.subresourceRange.baseMipLevel = mip_level;
+    auto dependency = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &to_copy;
+    vkCmdPipelineBarrier2(command, &dependency);
+
+    VkBufferImageCopy copy{};
+    copy.bufferOffset = offset;
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip_level, 0, layers};
     copy.imageExtent = {extent.width, extent.height, 1};
     vkCmdCopyImageToBuffer(command, image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.handle, 1, &copy);
 
@@ -160,6 +166,7 @@ void record_color_readback(VkCommandBuffer command, const Image& image, const Bu
     to_host.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     to_host.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     to_host.buffer = destination.handle;
+    to_host.offset = offset;
     to_host.size = VK_WHOLE_SIZE;
     auto host = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
     host.bufferMemoryBarrierCount = 1;
